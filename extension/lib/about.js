@@ -5,7 +5,7 @@ export const ABOUT = {
     name: 'Disk Guardian',
     author: 'Reza Ardi',
     created: '2026-11-15',
-    updated: '2026-11-27',
+    updated: '2026-12-08',
     repo: 'https://github.com/astatinestudio/disk-guardian',
 };
 
