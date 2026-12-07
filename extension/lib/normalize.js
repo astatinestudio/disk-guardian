@@ -535,6 +535,9 @@ export function normalizeDisk(rd) {
     const name = String(rd.name ?? rd.path ?? '?').replace(/^\/dev\//, '');
     const WIN_BUS = {USB: 'usb', NVMe: 'nvme', SATA: 'sata', SAS: 'sas', SCSI: 'scsi', RAID: 'raid'};
     const blk = rd.block ?? {};
+    // Windows: model / size / media from the storage driver, so a disk is shown with its
+    // name before its first SMART read is done (SMART values win once they are there)
+    const win = rd.windows ?? {};
     const tran = String(blk.tran ?? '').toLowerCase() || null;
     const bus = WIN_BUS[rd.windows?.bus_type] ?? (/^(usb|snt)/.test(rd.dev_type ?? '') ? 'usb' : null)
         ?? tran ?? (/^x?vd/.test(name) ? 'virtio' : /^nvme/.test(name) ? 'nvme' : (rd.bus ?? null));
@@ -543,8 +546,9 @@ export function normalizeDisk(rd) {
         smart: {available: false, enabled: false, passed: null, error: null, standby: false},
         smart_updated: rd.smart_updated ?? null, smart_checked: rd.smart_checked ?? null,
         attributes: [], counters: {}, self_tests: [], self_test: {running: false},
-        model: rd.model ?? blk.model ?? null, serial: blk.serial ?? null, capacity: blk.size ?? null,
-        vendor: blk.vendor ?? null, _rota: Boolean(blk.rota),
+        model: rd.model ?? blk.model ?? (win.model || null), serial: blk.serial ?? (win.serial || null),
+        capacity: blk.size ?? (win.size || null),
+        vendor: blk.vendor ?? null, _rota: Boolean(blk.rota) || win.media === 'hdd',
         filesystems: Array.isArray(rd.filesystems) ? rd.filesystems : [], partitions: rd.partitions ?? null,
         btrfs: Array.isArray(rd.btrfs) ? rd.btrfs : [], usage: rd.usage ?? null,
         last_request: rd.last_request ?? null,

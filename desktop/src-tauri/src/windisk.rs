@@ -1,0 +1,364 @@
+//! Windows: list the physical disks straight from the storage driver (DeviceIoControl),
+//! the way dedicated disk tools do. It takes a few milliseconds, needs no administrator
+//! rights and does not depend on PowerShell / WMI, which can take 30 s and more on some
+//! systems (first `Get-Disk` call waits for the Storage Spaces SMP service).
+//!
+//! Gives the same fields as the `Get-Disk` query in collector.rs (number, serial, model,
+//! size, bus_type, volumes) plus `media` (hdd / ssd, from the seek penalty) and
+//! `removable`. Health, event log counts and volume health still come from PowerShell.
+
+use serde_json::{json, Value};
+use std::ffi::c_void;
+use std::ptr::{null, null_mut};
+
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+};
+use windows_sys::Win32::System::IO::DeviceIoControl;
+
+const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
+const IOCTL_DISK_GET_DRIVE_GEOMETRY_EX: u32 = 0x0007_00A0;
+const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
+const STORAGE_DEVICE_PROPERTY: i32 = 0;
+const STORAGE_DEVICE_SEEK_PENALTY_PROPERTY: i32 = 7;
+const DRIVE_REMOVABLE: u32 = 2;
+const DRIVE_FIXED: u32 = 3;
+/// PhysicalDrive numbers probed (numbers can have gaps after a disk is removed)
+const MAX_DISKS: u32 = 64;
+
+/// STORAGE_BUS_TYPE -> the name Get-Disk uses for BusType
+fn bus_name(t: i32) -> &'static str {
+    match t {
+        1 => "SCSI",
+        2 => "ATAPI",
+        3 => "ATA",
+        4 => "1394",
+        5 => "SSA",
+        6 => "Fibre Channel",
+        7 => "USB",
+        8 => "RAID",
+        9 => "iSCSI",
+        10 => "SAS",
+        11 => "SATA",
+        12 => "SD",
+        13 => "MMC",
+        14 => "Virtual",
+        15 => "File Backed Virtual",
+        16 => "Storage Spaces",
+        17 => "NVMe",
+        18 => "SCM",
+        19 => "UFS",
+        _ => "Unknown",
+    }
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+struct Handle(HANDLE);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Open a device for queries only (no read / write access: no admin rights needed,
+/// and the disk is not touched).
+fn open(path: &str) -> Option<Handle> {
+    let p = wide(path);
+    let h = unsafe {
+        CreateFileW(p.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, null_mut())
+    };
+    (h != INVALID_HANDLE_VALUE && !h.is_null()).then_some(Handle(h))
+}
+
+fn ioctl(h: &Handle, code: u32, input: &[u8], out: &mut [u8]) -> Option<usize> {
+    let mut got = 0u32;
+    let ok = unsafe {
+        DeviceIoControl(
+            h.0,
+            code,
+            if input.is_empty() { null() } else { input.as_ptr() as *const c_void },
+            input.len() as u32,
+            out.as_mut_ptr() as *mut c_void,
+            out.len() as u32,
+            &mut got,
+            null_mut(),
+        )
+    };
+    (ok != 0).then_some(got as usize)
+}
+
+fn u32_at(b: &[u8], off: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(off..off + 4)?.try_into().ok()?))
+}
+
+fn i64_at(b: &[u8], off: usize) -> Option<i64> {
+    Some(i64::from_le_bytes(b.get(off..off + 8)?.try_into().ok()?))
+}
+
+/// NUL-terminated ASCII string at `off` inside the descriptor (0 = not present).
+fn str_at(b: &[u8], off: u32) -> String {
+    let off = off as usize;
+    if off == 0 || off >= b.len() {
+        return String::new();
+    }
+    let end = b[off..].iter().position(|&c| c == 0).map(|e| off + e).unwrap_or(b.len());
+    String::from_utf8_lossy(&b[off..end]).trim().to_string()
+}
+
+/// STORAGE_PROPERTY_QUERY {PropertyId, QueryType = standard, AdditionalParameters[1]}
+fn query(prop: i32) -> [u8; 12] {
+    let mut q = [0u8; 12];
+    q[..4].copy_from_slice(&prop.to_le_bytes());
+    q
+}
+
+fn disk_info(n: u32) -> Option<Value> {
+    let h = open(&format!(r"\\.\PhysicalDrive{n}"))?;
+    // STORAGE_DEVICE_DESCRIPTOR: removable @10, vendor / product / serial offsets @12/16/24, bus type @28
+    let mut d = vec![0u8; 1024];
+    let got = ioctl(&h, IOCTL_STORAGE_QUERY_PROPERTY, &query(STORAGE_DEVICE_PROPERTY), &mut d)?;
+    d.truncate(got);
+    let vendor = str_at(&d, u32_at(&d, 12).unwrap_or(0));
+    let product = str_at(&d, u32_at(&d, 16).unwrap_or(0));
+    let serial = str_at(&d, u32_at(&d, 24).unwrap_or(0));
+    let bus = u32_at(&d, 28).map(|b| b as i32).unwrap_or(0);
+    let removable = d.get(10).copied().unwrap_or(0) != 0;
+    // NVMe / SATA report "Samsung SSD 980" as product with an empty or generic vendor
+    let model = if vendor.is_empty() || product.to_lowercase().starts_with(&vendor.to_lowercase()) || vendor.eq_ignore_ascii_case("ATA") || vendor.eq_ignore_ascii_case("NVMe") {
+        product
+    } else {
+        format!("{vendor} {product}")
+    };
+    // DEVICE_SEEK_PENALTY_DESCRIPTOR: IncursSeekPenalty @8
+    let mut sp = [0u8; 12];
+    let media = ioctl(&h, IOCTL_STORAGE_QUERY_PROPERTY, &query(STORAGE_DEVICE_SEEK_PENALTY_PROPERTY), &mut sp)
+        .filter(|&g| g >= 9)
+        .map(|_| if sp[8] != 0 { "hdd" } else { "ssd" });
+    // DISK_GEOMETRY_EX: DiskSize @24 (no media in a card reader -> fails)
+    let mut g = [0u8; 256];
+    let size = ioctl(&h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], &mut g)
+        .and_then(|_| i64_at(&g, 24))
+        .filter(|&s| s > 0);
+    Some(json!({
+        "number": n, "serial": serial, "model": model, "size": size, "bus_type": bus_name(bus),
+        "media": media, "removable": removable, "volumes": [], "source": "native",
+    }))
+}
+
+/// Drive letters with the disk numbers they live on (a spanned volume is on several).
+fn volumes() -> Vec<(u32, Value)> {
+    let mut out = Vec::new();
+    let mask = unsafe { GetLogicalDrives() };
+    for i in 0..26u32 {
+        if mask & (1 << i) == 0 {
+            continue;
+        }
+        let letter = (b'A' + i as u8) as char;
+        let root = wide(&format!(r"{letter}:\"));
+        let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
+        if kind != DRIVE_FIXED && kind != DRIVE_REMOVABLE {
+            continue;
+        }
+        let Some(h) = open(&format!(r"\\.\{letter}:")) else { continue };
+        // VOLUME_DISK_EXTENTS: count @0, extents from @8, 24 bytes each (DiskNumber first)
+        let mut e = vec![0u8; 8 + 24 * 32];
+        let Some(got) = ioctl(&h, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &[], &mut e) else { continue };
+        drop(h);
+        let count = u32_at(&e, 0).unwrap_or(0) as usize;
+        let disks: Vec<u32> = (0..count).filter_map(|k| (8 + k * 24 + 4 <= got).then(|| u32_at(&e, 8 + k * 24)).flatten()).collect();
+        if disks.is_empty() {
+            continue;
+        }
+        let mut label = [0u16; 261];
+        let mut fs = [0u16; 261];
+        let has_info = unsafe {
+            GetVolumeInformationW(root.as_ptr(), label.as_mut_ptr(), 261, null_mut(), null_mut(), null_mut(), fs.as_mut_ptr(), 261)
+        } != 0;
+        let text = |b: &[u16]| String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]);
+        let (mut free, mut total) = (0u64, 0u64);
+        let has_space = unsafe { GetDiskFreeSpaceExW(root.as_ptr(), null_mut(), &mut total, &mut free) } != 0;
+        let v = json!({
+            "letter": format!("{letter}:"),
+            "label": if has_info { json!(text(&label)) } else { Value::Null },
+            "fs": if has_info { json!(text(&fs)) } else { Value::Null },
+            "size": if has_space { json!(total) } else { Value::Null },
+            "free": if has_space { json!(free) } else { Value::Null },
+            "health": Value::Null,
+        });
+        for n in disks {
+            out.push((n, v.clone()));
+        }
+    }
+    out
+}
+
+// ------------------------------------------------------------------ NVMe through the Windows driver
+//
+// smartctl cannot pass NVMe commands through some storage drivers, most often Intel
+// RST / VMD (iaStorVD, bus type "RAID"): it gets no data, or a false "standby". Windows
+// itself has a standard query for NVMe identify data and log pages
+// (StorageAdapter/DeviceProtocolSpecificProperty) that stornvme and current RST drivers
+// answer. The result is shaped like `smartctl -j` output so normalize.js reads it as is.
+
+const STORAGE_ADAPTER_PROTOCOL_SPECIFIC_PROPERTY: i32 = 49;
+const STORAGE_DEVICE_PROTOCOL_SPECIFIC_PROPERTY: i32 = 50;
+const PROTOCOL_TYPE_NVME: u32 = 3;
+const NVME_DATA_TYPE_IDENTIFY: u32 = 1;
+const NVME_DATA_TYPE_LOG_PAGE: u32 = 2;
+const NVME_LOG_HEALTH: u32 = 2;
+const GENERIC_READ: u32 = 0x8000_0000;
+const GENERIC_WRITE: u32 = 0x4000_0000;
+/// STORAGE_PROPERTY_QUERY header (PropertyId, QueryType) + STORAGE_PROTOCOL_SPECIFIC_DATA
+const PSD_AT: usize = 8;
+const PSD_LEN: usize = 40;
+
+fn open_rw(path: &str) -> Option<Handle> {
+    let p = wide(path);
+    let h = unsafe {
+        CreateFileW(p.as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, null_mut())
+    };
+    (h != INVALID_HANDLE_VALUE && !h.is_null()).then_some(Handle(h))
+}
+
+/// One NVMe protocol-specific query: identify (`value` = CNS) or log page (`value` = LID).
+fn nvme_query(h: &Handle, data_type: u32, value: u32, sub: u32, len: usize) -> Option<Vec<u8>> {
+    for prop in [STORAGE_DEVICE_PROTOCOL_SPECIFIC_PROPERTY, STORAGE_ADAPTER_PROTOCOL_SPECIFIC_PROPERTY] {
+        let mut buf = vec![0u8; PSD_AT + PSD_LEN + len];
+        buf[0..4].copy_from_slice(&prop.to_le_bytes());
+        let put = |b: &mut Vec<u8>, at: usize, v: u32| b[PSD_AT + at..PSD_AT + at + 4].copy_from_slice(&v.to_le_bytes());
+        put(&mut buf, 0, PROTOCOL_TYPE_NVME);
+        put(&mut buf, 4, data_type);
+        put(&mut buf, 8, value);
+        put(&mut buf, 12, sub);
+        put(&mut buf, 16, PSD_LEN as u32); // ProtocolDataOffset
+        put(&mut buf, 20, len as u32); // ProtocolDataLength
+        let input = buf.clone();
+        if ioctl(h, IOCTL_STORAGE_QUERY_PROPERTY, &input, &mut buf).is_none() {
+            continue;
+        }
+        // STORAGE_PROTOCOL_DATA_DESCRIPTOR: Version, Size, then the protocol data header
+        let off = u32_at(&buf, PSD_AT + 16).unwrap_or(0) as usize;
+        let take = (u32_at(&buf, PSD_AT + 20).unwrap_or(0) as usize).min(len);
+        let start = PSD_AT + off;
+        if off < PSD_LEN || take == 0 || start + take > buf.len() {
+            continue;
+        }
+        let data = buf[start..start + take].to_vec();
+        if data.iter().any(|&b| b != 0) {
+            return Some(data);
+        }
+    }
+    None
+}
+
+fn le(b: &[u8], off: usize, n: usize) -> u64 {
+    b.get(off..off + n).map(|s| s.iter().rev().fold(0u64, |a, &x| (a << 8) | u64::from(x))).unwrap_or(0)
+}
+
+fn ascii(b: &[u8], off: usize, n: usize) -> String {
+    b.get(off..off + n).map(|s| String::from_utf8_lossy(s).trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string()).unwrap_or_default()
+}
+
+/// Kelvin -> Celsius (0 = not reported)
+fn kelvin(k: u64) -> Option<i64> {
+    (k > 0).then(|| k as i64 - 273)
+}
+
+/// NVMe health of PhysicalDriveN through the Windows storage driver, as smartctl-like
+/// JSON (`path` is the smartctl device name it stands in for). Also returns the
+/// identify controller data as hex for the Information tab.
+pub fn nvme_read(n: i64, path: &str) -> Option<(Value, Option<String>)> {
+    let dev = format!(r"\\.\PhysicalDrive{n}");
+    let h = open_rw(&dev).or_else(|| open(&dev))?;
+    let log = nvme_query(&h, NVME_DATA_TYPE_LOG_PAGE, NVME_LOG_HEALTH, 0, 512)?;
+    let ctrl = nvme_query(&h, NVME_DATA_TYPE_IDENTIFY, 1, 0, 4096);
+    let info = disk_info(n as u32).unwrap_or(Value::Null);
+
+    let cw = le(&log, 0, 1);
+    let temp = kelvin(le(&log, 1, 2));
+    let sensors: Vec<i64> = (0..8).filter_map(|i| kelvin(le(&log, 200 + i * 2, 2))).collect();
+    let health = json!({
+        "critical_warning": cw,
+        "temperature": temp,
+        "available_spare": le(&log, 3, 1),
+        "available_spare_threshold": le(&log, 4, 1),
+        "percentage_used": le(&log, 5, 1),
+        "data_units_read": le(&log, 32, 8),
+        "data_units_written": le(&log, 48, 8),
+        "host_reads": le(&log, 64, 8),
+        "host_writes": le(&log, 80, 8),
+        "controller_busy_time": le(&log, 96, 8),
+        "power_cycles": le(&log, 112, 8),
+        "power_on_hours": le(&log, 128, 8),
+        "unsafe_shutdowns": le(&log, 144, 8),
+        "media_errors": le(&log, 160, 8),
+        "num_err_log_entries": le(&log, 176, 8),
+        "warning_temp_time": le(&log, 192, 4),
+        "critical_comp_time": le(&log, 196, 4),
+        "temperature_sensors": sensors,
+    });
+    let size = info["size"].as_u64();
+    let mut js = json!({
+        "device": {"name": path, "type": "nvme", "protocol": "NVMe"},
+        "model_name": info["model"], "serial_number": info["serial"],
+        "smart_support": {"available": true, "enabled": true},
+        "smart_status": {"passed": cw == 0, "nvme": {"value": cw}},
+        "nvme_smart_health_information_log": health,
+        "temperature": {"current": temp},
+        "power_on_time": {"hours": le(&log, 128, 8)},
+        "power_cycle_count": le(&log, 112, 8),
+        "logical_block_size": 512,
+        "user_capacity": {"bytes": size},
+        "nvme_total_capacity": size,
+        "smartctl": {"messages": [{"string": "read through the Windows storage driver", "severity": "information"}]},
+        "disk_guardian_source": "windows-nvme",
+    });
+    if let Some(c) = ctrl.as_ref() {
+        let (sn, mn, fr) = (ascii(c, 4, 20), ascii(c, 24, 40), ascii(c, 64, 8));
+        if !mn.is_empty() {
+            js["model_name"] = json!(mn);
+        }
+        if !sn.is_empty() {
+            js["serial_number"] = json!(sn);
+        }
+        if !fr.is_empty() {
+            js["firmware_version"] = json!(fr);
+        }
+        let ver = le(c, 80, 4);
+        if ver > 0 {
+            js["nvme_version"] = json!({"string": format!("{}.{}", ver >> 16, (ver >> 8) & 0xff), "value": ver});
+        }
+        let cap = le(c, 280, 8);
+        if cap > 0 {
+            js["nvme_total_capacity"] = json!(cap);
+        }
+        js["nvme_pci_vendor"] = json!({"id": le(c, 0, 2), "subsystem_id": le(c, 2, 2)});
+        if let Some(w) = kelvin(le(c, 266, 2)) {
+            js["nvme_warning_composite_temperature"] = json!(w);
+        }
+        if let Some(cc) = kelvin(le(c, 268, 2)) {
+            js["nvme_critical_composite_temperature"] = json!(cc);
+        }
+    }
+    let hex = ctrl.map(|c| c.iter().map(|x| format!("{x:02x}")).collect::<String>());
+    Some((js, hex))
+}
+
+/// Every physical disk with its drive letters, sorted by disk number.
+pub fn list() -> Vec<Value> {
+    let mut disks: Vec<Value> = (0..MAX_DISKS).filter_map(disk_info).collect();
+    for (n, v) in volumes() {
+        if let Some(d) = disks.iter_mut().find(|d| d["number"] == n) {
+            if let Some(a) = d["volumes"].as_array_mut() {
+                a.push(v);
+            }
+        }
+    }
+    disks
+}

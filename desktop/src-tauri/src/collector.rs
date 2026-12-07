@@ -316,6 +316,25 @@ struct ScanReq {
     btrfs_mounts: Vec<String>,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     knames: HashSet<String>,
+    /// Windows disk number (PhysicalDriveN) behind the device, when known
+    #[cfg_attr(not(windows), allow(dead_code))]
+    win_number: Option<i64>,
+    /// smartctl failed on this disk before but the Windows driver answered: ask it first
+    #[cfg_attr(not(windows), allow(dead_code))]
+    native_first: bool,
+}
+
+/// Windows: NVMe health through the storage driver (Intel RST / VMD and other drivers
+/// smartctl cannot pass commands through). Returns (smartctl-like json, identify data).
+#[cfg(windows)]
+fn native_nvme(r: &ScanReq) -> Option<(Value, Option<Value>)> {
+    let (js, hex) = crate::windisk::nvme_read(r.win_number?, &r.path)?;
+    Some((js, hex.map(|c| json!({"ctrl": c, "ns": null}))))
+}
+
+#[cfg(not(windows))]
+fn native_nvme(_: &ScanReq) -> Option<(Value, Option<Value>)> {
+    None
 }
 
 struct ScanResult {
@@ -330,6 +349,8 @@ struct ScanResult {
     identify: Option<Option<Value>>,
     btrfs: Option<Value>,
     secs: u64,
+    /// the data came from the Windows storage driver, not smartctl
+    native: bool,
 }
 
 /// The slow part of a SMART read (smartctl calls, each with a timeout). Runs on a worker
@@ -340,6 +361,15 @@ fn scan_io(sc: &Smartctl, r: ScanReq) -> ScanResult {
     let started = Instant::now();
     let path = r.path.as_str();
     let dt = r.dev_type.as_deref();
+    let native_result = |js: Value, id: Option<Value>, tried: Vec<String>| ScanResult {
+        path: r.path.clone(), rc: 0, js, tried, found: None, woke: false,
+        identify: r.identify.then_some(id), btrfs: None, secs: started.elapsed().as_secs(), native: true,
+    };
+    if r.native_first {
+        if let Some((js, id)) = native_nvme(&r) {
+            return native_result(js, id, vec!["Windows storage driver (NVMe): ok".into()]);
+        }
+    }
     let (mut rc, mut js, mut tried, mut found) = sc.read_smart(path, dt, r.wake, r.usb);
     let mut woke = r.wake;
     if !r.wake && is_standby(&messages(&js)) && r.never_read && r.wake_first
@@ -362,6 +392,14 @@ fn scan_io(sc: &Smartctl, r: ScanReq) -> ScanResult {
         (rc, js, found) = (rc2, js2, found2);
     }
     let ok = usable(rc, &js) && !is_standby(&messages(&js));
+    // smartctl got nothing (or a "standby" a RAID / RST driver reports for an NVMe disk
+    // it does not pass commands to): ask the Windows storage driver
+    if !ok {
+        if let Some((njs, id)) = native_nvme(&r) {
+            tried.push("Windows storage driver (NVMe): ok".into());
+            return native_result(njs, id, tried);
+        }
+    }
     let nvme = js.pointer("/device/protocol").and_then(Value::as_str) == Some("NVMe");
     let identify = (ok && r.identify && nvme).then(|| sc.nvme_identify(path, found.as_deref().or(dt)));
     #[cfg(target_os = "linux")]
@@ -374,7 +412,7 @@ fn scan_io(sc: &Smartctl, r: ScanReq) -> ScanResult {
     });
     #[cfg(not(target_os = "linux"))]
     let btrfs = None;
-    ScanResult { path: r.path.clone(), rc, js, tried, found, woke, identify, btrfs, secs: started.elapsed().as_secs() }
+    ScanResult { path: r.path.clone(), rc, js, tried, found, woke, identify, btrfs, secs: started.elapsed().as_secs(), native: false }
 }
 
 fn messages(js: &Value) -> String {
@@ -650,6 +688,8 @@ struct Disk {
     last_hwmon: u64,
     /// a SMART read is running on the worker thread
     scanning: bool,
+    /// Windows: SMART data comes from the storage driver (smartctl cannot reach the disk)
+    native: bool,
 }
 
 impl Disk {
@@ -663,7 +703,7 @@ impl Disk {
             identify: None, identify_tried: false,
             block: Value::Null, filesystems: json!([]), partitions: Value::Null, btrfs: json!([]),
             knames: HashSet::new(), btrfs_mounts: Vec::new(), hwmon: None, last_hwmon: 0,
-            scanning: false,
+            scanning: false, native: false,
         }
     }
 
@@ -806,10 +846,79 @@ fn sd_index(path: &str) -> Option<i64> {
     Some(letters.bytes().fold(0i64, |acc, b| acc * 26 + i64::from(b - b'a' + 1)) - 1)
 }
 
+/// Native disk list (instant) with what only PowerShell knows (health, event log,
+/// volume health) added by disk number / drive letter.
+fn merge_windows(native: &[Value], ps: &[Value]) -> Vec<Value> {
+    if native.is_empty() {
+        return ps.to_vec();
+    }
+    let mut out: Vec<Value> = native.iter().map(|n| {
+        let mut d = n.clone();
+        if let Some(p) = ps.iter().find(|p| p["number"] == n["number"]) {
+            for k in ["health", "status", "events"] {
+                d[k] = p[k].clone();
+            }
+            if d["serial"].as_str().map_or(true, str::is_empty) {
+                d["serial"] = p["serial"].clone();
+            }
+            if let (Some(vols), Some(pvols)) = (d["volumes"].as_array_mut(), p["volumes"].as_array()) {
+                for v in vols.iter_mut() {
+                    if let Some(pv) = pvols.iter().find(|pv| pv["letter"] == v["letter"]) {
+                        v["health"] = pv["health"].clone();
+                    }
+                }
+            }
+        }
+        d
+    }).collect();
+    out.extend(ps.iter().filter(|p| !native.iter().any(|n| n["number"] == p["number"])).cloned());
+    out
+}
+
+#[cfg(windows)]
+fn native_disks() -> Vec<Value> {
+    // the storage driver answers in milliseconds; a thread guards against a stuck device
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(crate::windisk::list());
+    });
+    rx.recv_timeout(Duration::from_secs(5)).unwrap_or_default()
+}
+
+#[cfg(not(windows))]
+fn native_disks() -> Vec<Value> {
+    Vec::new()
+}
+
+/// Max SMART reads at the same time (each on a different disk).
+const PARALLEL_SCANS: usize = 4;
+/// Windows: how often the native disk list is checked for added / removed disks.
+const NATIVE_POLL: u64 = 3;
+/// Windows: how often the PowerShell query (health, event log) runs again.
+const PS_INTERVAL: u64 = 60;
+
+/// 1 -> "b", 26 -> "aa" (inverse of sd_index)
+fn sd_letters(mut n: i64) -> String {
+    let mut s = Vec::new();
+    loop {
+        s.push(b'a' + (n % 26) as u8);
+        n = n / 26 - 1;
+        if n < 0 {
+            break;
+        }
+    }
+    s.reverse();
+    String::from_utf8(s).unwrap_or_default()
+}
+
 pub struct Collector {
     cfg: Config,
     smartctl: Smartctl,
+    /// merged Windows disk list (native + PowerShell)
     win_disks: Vec<Value>,
+    win_native: Vec<Value>,
+    win_ps: Vec<Value>,
+    win_ps_last: u64,
     win_hw: Vec<Value>,
     /// running Windows disk query: (disks, hardware details when re-read)
     win_job: Option<thread::JoinHandle<(Vec<Value>, Option<Vec<Value>>)>>,
@@ -833,6 +942,9 @@ impl Collector {
             cfg,
             smartctl: Smartctl { exe },
             win_disks: Vec::new(),
+            win_native: Vec::new(),
+            win_ps: Vec::new(),
+            win_ps_last: 0,
             win_hw: Vec::new(),
             win_job: None,
             read_tests: HashMap::new(),
@@ -872,8 +984,26 @@ impl Collector {
             return;
         }
         #[allow(unreachable_code)]
+        self.refresh_native();
         self.poll_windows(false);
-        let found = self.smartctl.scan();
+        let mut found = self.smartctl.scan();
+        // Windows: disks smartctl --scan does not list (some USB bridges, RAID / RST
+        // setups) are still physical drives Windows knows: /dev/sdX = PhysicalDriveN,
+        // and the SMART read probes the -d type. Devices smartctl names otherwise
+        // (/dev/csmi0,0, ...) may be the same disks, so only the surplus is added.
+        if cfg!(windows) {
+            let covered: HashSet<i64> = found.iter().filter_map(|f| sd_index(&f.0)).collect();
+            let other = found.iter().filter(|f| sd_index(&f.0).is_none()).count();
+            let missing: Vec<i64> = self.win_native.iter()
+                .filter_map(|x| x["number"].as_i64())
+                .filter(|n| !covered.contains(n))
+                .collect();
+            if missing.len() > other {
+                for n in missing {
+                    found.push((format!("/dev/sd{}", sd_letters(n)), None));
+                }
+            }
+        }
         if found.is_empty() && !self.disks.is_empty() {
             return; // a failed scan must not drop every disk
         }
@@ -895,6 +1025,26 @@ impl Collector {
     /// Windows disk numbers / drive letters / event log come from PowerShell, which can
     /// take a long time on some systems: it runs on its own thread and the result is
     /// picked up later. `wait`: block until it is done (`--once`).
+    /// Windows: re-read the native disk list (milliseconds). Returns true when the set
+    /// of disks changed (plugged in / removed).
+    fn refresh_native(&mut self) -> bool {
+        if !cfg!(windows) {
+            return false;
+        }
+        let list = native_disks();
+        let sig = |l: &[Value]| l.iter().map(|x| format!("{}|{}|{}", x["number"], x["serial"], x["size"])).collect::<Vec<_>>();
+        let changed = sig(&list) != sig(&self.win_native);
+        if list != self.win_native {
+            self.win_native = list;
+            self.win_disks = merge_windows(&self.win_native, &self.win_ps);
+            self.dirty = true;
+        }
+        if changed {
+            self.win_ps_last = 0; // new disk: health / event log / hardware details now
+        }
+        changed
+    }
+
     fn poll_windows(&mut self, wait: bool) {
         if !cfg!(windows) {
             return;
@@ -902,7 +1052,8 @@ impl Collector {
         if self.win_job.as_ref().is_some_and(|h| wait || h.is_finished()) {
             if let Some(Ok((win, hw))) = self.win_job.take().map(|h| h.join()) {
                 if !win.is_empty() {
-                    self.win_disks = win;
+                    self.win_ps = win;
+                    self.win_disks = merge_windows(&self.win_native, &self.win_ps);
                     self.dirty = true;
                 }
                 if let Some(hw) = hw.filter(|h| !h.is_empty()) {
@@ -911,9 +1062,10 @@ impl Collector {
             }
             return;
         }
-        if self.win_job.is_some() {
+        if self.win_job.is_some() || (!wait && now().saturating_sub(self.win_ps_last) < PS_INTERVAL) {
             return;
         }
+        self.win_ps_last = now();
         let known: std::collections::BTreeSet<i64> = self.win_hw.iter().filter_map(|x| x["number"].as_i64()).collect();
         self.win_job = Some(thread::spawn(move || {
             let started = Instant::now();
@@ -945,6 +1097,8 @@ impl Collector {
             identify: !d.identify_tried,
             btrfs_mounts: d.btrfs_mounts.clone(),
             knames: d.knames.clone(),
+            win_number: if cfg!(windows) { self.windows_info(d)["number"].as_i64() } else { None },
+            native_first: d.native,
         })
     }
 
@@ -958,7 +1112,7 @@ impl Collector {
 
     /// Store the result of a SMART read (worker thread -> main loop).
     fn apply_scan(&mut self, r: ScanResult) {
-        let ScanResult { path, rc, js, tried, found, woke, identify, btrfs, secs } = r;
+        let ScanResult { path, rc, js, tried, found, woke, identify, btrfs, secs, native } = r;
         let path = path.as_str();
         if secs >= 20 {
             log(&format!("{path}: SMART read took {secs} s"));
@@ -987,6 +1141,10 @@ impl Collector {
             d.temp = None;
             return;
         }
+        if native && !d.native {
+            log(&format!("{path}: smartctl cannot read this disk; using the Windows storage driver"));
+        }
+        d.native = native;
         d.error = None;
         d.error_detail = None;
         d.standby = false;
@@ -1039,6 +1197,9 @@ impl Collector {
         }
         let (hdd_interval, temp_interval) = (self.cfg.hdd_temp_interval, SMART_TEMP_INTERVAL);
         let due: Vec<(String, Option<String>)> = self.disks.values()
+            // until the first SMART read is done (it brings the temperature too) a disk
+            // may still need its -d type probed: a plain read could hang the main loop
+            .filter(|d| d.smart_updated.is_some() && !d.scanning)
             .filter(|d| !(d.temp_source == Some("hwmon") && d.temp_updated.is_some_and(|u| t.saturating_sub(u) < 60)))
             .filter(|d| {
                 let interval = if d.media == "hdd" { hdd_interval } else { temp_interval };
@@ -1047,7 +1208,17 @@ impl Collector {
             .map(|d| (d.path.clone(), d.dev_type.clone()))
             .collect();
         for (path, dev_type) in due {
-            let (_, js) = self.smartctl.run(&["-A", "-n", "standby"], dev_type.as_deref(), &path, 30);
+            #[cfg(windows)]
+            let native = self.disks.get(&path).filter(|d| d.native).map(|d| self.windows_info(d)["number"].as_i64());
+            #[cfg(not(windows))]
+            let native: Option<Option<i64>> = None;
+            let js = match native {
+                #[cfg(windows)]
+                Some(n) => n.and_then(|n| crate::windisk::nvme_read(n, &path)).map(|r| r.0).unwrap_or(Value::Null),
+                #[cfg(not(windows))]
+                Some(_) => Value::Null,
+                None => self.smartctl.run(&["-A", "-n", "standby"], dev_type.as_deref(), &path, 30).1,
+            };
             let standby = is_standby(&messages(&js));
             let temp = temp_from(&js);
             let Some(d) = self.disks.get_mut(&path) else { continue };
@@ -1243,6 +1414,7 @@ impl Collector {
             Some(x) => json!({
                 "number": x["number"], "model": x["model"], "size": x["size"], "bus_type": x["bus_type"],
                 "health": x["health"], "status": x["status"], "events": x["events"], "volumes": x["volumes"],
+                "serial": x["serial"], "media": x["media"], "removable": x["removable"],
                 "hw": self.win_hw.iter().find(|h| h["number"] == x["number"]).cloned().unwrap_or(Value::Null),
             }),
             None => Value::Null,
@@ -1453,39 +1625,46 @@ pub fn run(stop: Arc<AtomicBool>) {
     #[cfg(target_os = "linux")]
     crate::linux::secure_requests_dir(&paths::requests_dir(), &c.cfg.request_group);
     c.discover();
-    c.temp_tick(true);
+    // the disk list goes out right away; SMART data and temperatures follow
     c.write_state();
-    let (mut last_disc, mut last_hist, mut last_save, mut last_write) = (now(), 0u64, now(), now());
-    let mut job: Option<thread::JoinHandle<ScanResult>> = None;
+    let (mut last_disc, mut last_hist, mut last_save, mut last_write, mut last_native) = (now(), 0u64, now(), now(), now());
+    let mut jobs: Vec<thread::JoinHandle<ScanResult>> = Vec::new();
     while !stop.load(Ordering::SeqCst) {
         let tick = Instant::now();
         c.process_requests();
         let t = now();
+        // Windows: a plugged-in / removed disk shows up within seconds, not at the next discovery
+        if t.saturating_sub(last_native) >= NATIVE_POLL {
+            last_native = t;
+            if c.refresh_native() {
+                last_disc = 0;
+            }
+        }
         if t.saturating_sub(last_disc) >= DISCOVER_INTERVAL {
             last_disc = t;
             c.discover();
         }
         c.poll_windows(false);
-        // one SMART read at a time, on a worker thread: a slow or hanging disk never
-        // blocks temperatures, requests or the state file
-        if job.as_ref().is_some_and(|h| h.is_finished()) {
-            if let Some(Ok(r)) = job.take().map(|h| h.join()) {
+        // SMART reads on worker threads, one per disk and a few disks at a time: a slow
+        // or hanging disk never blocks the others, temperatures, requests or the state file
+        let (done, running): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|h| h.is_finished());
+        jobs = running;
+        for h in done {
+            if let Ok(r) = h.join() {
                 c.apply_scan(r);
             }
         }
-        if job.is_none() {
-            let due = c.disks.values().filter(|d| d.next_scan <= t).map(|d| d.path.clone()).min();
-            if let Some(path) = due {
-                let wake = c.wake.remove(&path);
-                if let Some(req) = c.scan_req(&path, wake) {
-                    if let Some(d) = c.disks.get_mut(&path) {
-                        d.scanning = true;
-                        c.dirty = true;
-                    }
-                    let sc = c.smartctl.clone();
-                    job = Some(thread::spawn(move || scan_io(&sc, req)));
-                }
+        while jobs.len() < PARALLEL_SCANS {
+            let due = c.disks.values().filter(|d| d.next_scan <= t && !d.scanning).map(|d| d.path.clone()).min();
+            let Some(path) = due else { break };
+            let wake = c.wake.remove(&path);
+            let Some(req) = c.scan_req(&path, wake) else { break };
+            if let Some(d) = c.disks.get_mut(&path) {
+                d.scanning = true;
             }
+            c.dirty = true;
+            let sc = c.smartctl.clone();
+            jobs.push(thread::spawn(move || scan_io(&sc, req)));
         }
         c.temp_tick(false);
         c.sync_read_tests();
