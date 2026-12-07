@@ -875,19 +875,26 @@ fn merge_windows(native: &[Value], ps: &[Value]) -> Vec<Value> {
     out
 }
 
+/// None: no answer this time (keep the last list).
 #[cfg(windows)]
-fn native_disks() -> Vec<Value> {
-    // the storage driver answers in milliseconds; a thread guards against a stuck device
+fn native_disks() -> Option<Vec<Value>> {
+    // the storage driver answers in milliseconds; a thread guards against a stuck
+    // device, and while one is stuck no new one is started
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return None;
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     thread::spawn(move || {
         let _ = tx.send(crate::windisk::list());
+        BUSY.store(false, Ordering::SeqCst);
     });
-    rx.recv_timeout(Duration::from_secs(5)).unwrap_or_default()
+    rx.recv_timeout(Duration::from_secs(5)).ok()
 }
 
 #[cfg(not(windows))]
-fn native_disks() -> Vec<Value> {
-    Vec::new()
+fn native_disks() -> Option<Vec<Value>> {
+    None
 }
 
 /// Max SMART reads at the same time (each on a different disk).
@@ -1031,7 +1038,7 @@ impl Collector {
         if !cfg!(windows) {
             return false;
         }
-        let list = native_disks();
+        let Some(list) = native_disks() else { return false };
         let sig = |l: &[Value]| l.iter().map(|x| format!("{}|{}|{}", x["number"], x["serial"], x["size"])).collect::<Vec<_>>();
         let changed = sig(&list) != sig(&self.win_native);
         if list != self.win_native {
@@ -1097,7 +1104,13 @@ impl Collector {
             identify: !d.identify_tried,
             btrfs_mounts: d.btrfs_mounts.clone(),
             knames: d.knames.clone(),
-            win_number: if cfg!(windows) { self.windows_info(d)["number"].as_i64() } else { None },
+            // only NVMe is read through the driver: never ask a (maybe sleeping) hard disk
+            win_number: if cfg!(windows) {
+                let w = self.windows_info(d);
+                w["number"].as_i64().filter(|_| w["media"] != "hdd" && d.media != "hdd")
+            } else {
+                None
+            },
             native_first: d.native,
         })
     }
