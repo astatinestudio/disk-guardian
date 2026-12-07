@@ -618,4 +618,10 @@ export default {
     'Installing… the app will restart.': 'Đang cài đặt… ứng dụng sẽ khởi động lại.',
     'Update failed: {e}': 'Cập nhật thất bại: {e}',
     'This installation cannot update itself. Download the new version from the release page.': 'Bản cài đặt này không thể tự cập nhật. Hãy tải phiên bản mới từ trang phát hành.',
+    // main window redesign: dashboard, theme
+    'Dashboard': 'Bảng điều khiển',
+    'Disk': 'Ổ đĩa',
+    'Theme': 'Giao diện',
+    'Light': 'Sáng',
+    'Dark': 'Tối',
 };

@@ -618,4 +618,10 @@ export default {
     'Installing… the app will restart.': 'Memasang… aplikasi akan dimulai ulang.',
     'Update failed: {e}': 'Pembaruan gagal: {e}',
     'This installation cannot update itself. Download the new version from the release page.': 'Instalasi ini tidak dapat memperbarui dirinya sendiri. Unduh versi baru dari halaman rilis.',
+    // main window redesign: dashboard, theme
+    'Dashboard': 'Dasbor',
+    'Disk': 'Disk',
+    'Theme': 'Tema',
+    'Light': 'Terang',
+    'Dark': 'Gelap',
 };

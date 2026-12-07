@@ -618,4 +618,10 @@ export default {
     'Installing… the app will restart.': 'Installation… l’application va redémarrer.',
     'Update failed: {e}': 'Échec de la mise à jour : {e}',
     'This installation cannot update itself. Download the new version from the release page.': 'Cette installation ne peut pas se mettre à jour seule. Téléchargez la nouvelle version depuis la page de publication.',
+    // main window redesign: dashboard, theme
+    'Dashboard': 'Tableau de bord',
+    'Disk': 'Disque',
+    'Theme': 'Thème',
+    'Light': 'Clair',
+    'Dark': 'Sombre',
 };

@@ -618,4 +618,10 @@ export default {
     'Installing… the app will restart.': 'Installeren… de app wordt opnieuw gestart.',
     'Update failed: {e}': 'Bijwerken mislukt: {e}',
     'This installation cannot update itself. Download the new version from the release page.': 'Deze installatie kan zichzelf niet bijwerken. Download de nieuwe versie van de releasepagina.',
+    // main window redesign: dashboard, theme
+    'Dashboard': 'Dashboard',
+    'Disk': 'Schijf',
+    'Theme': 'Thema',
+    'Light': 'Licht',
+    'Dark': 'Donker',
 };

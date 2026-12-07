@@ -619,4 +619,10 @@ export default {
     'Installing… the app will restart.': 'جارٍ التثبيت… سيُعاد تشغيل التطبيق.',
     'Update failed: {e}': 'فشل التحديث: {e}',
     'This installation cannot update itself. Download the new version from the release page.': 'لا يمكن لهذا التثبيت تحديث نفسه. نزّل الإصدار الجديد من صفحة الإصدار.',
+    // main window redesign: dashboard, theme
+    'Dashboard': 'لوحة المعلومات',
+    'Disk': 'القرص',
+    'Theme': 'المظهر',
+    'Light': 'فاتح',
+    'Dark': 'داكن',
 };

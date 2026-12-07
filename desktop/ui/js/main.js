@@ -1,7 +1,7 @@
-// Main window: disk list + details (overview, SMART, self-tests) + settings.
+// Main window: dashboard of all disks + one disk (overview, SMART, self-tests, information) + settings.
 import {
     _, getLanguage, languageChoices, fmt, invoke, listen, currentWindow, loadSettings, saveSettings, applyLanguage, loadState, esc, icon, kindIcon,
-    lvl, ring, sparkline, kv, tempText, displayName, toast, sendRequest, deviceName, deviceId,
+    lvl, sparkline, kv, tempText, displayName, toast, sendRequest, deviceName, deviceId,
 } from './common.js';
 import {featureGroups, specSections, powerStates} from './specs.js';
 import {getLanguageTag} from '../lib/i18n.js';
@@ -11,19 +11,50 @@ import {initUpdates, updatesPage, bindUpdatesPage, refresh as refreshUpdates} fr
 const SEVERITY_ICON = {critical: 'error', warning: 'warning', info: 'info'};
 const ATTR_STATUS = {ok: 'OK', warn: 'Watch', failing: 'Failing', info: 'Info'};
 const ATTR_LEVEL = {ok: 'good', warn: 'warning', failing: 'critical', info: 'unknown'};
+const LEVEL_ORDER = {critical: 0, warning: 1, unknown: 2, good: 3};
+const VIEWS = ['dashboard', 'disk', 'smart', 'tests', 'info'];
 
 let settings;
 let snap = {status: 'loading', state: null};
 let platform = {os: ''};
 let selected = null;
-let tab = 'overview';
+let view = 'dashboard';
+let dashFilter = 'all';
 let featFilter = 'all';
 let serviceBusy = false;
 
 const $ = sel => document.querySelector(sel);
 const disks = () => snap.state?.disks ?? [];
 const hidden = () => settings.get_strv('hidden-disks');
+const shownDisks = () => disks().filter(d => !hidden().includes(d.key));
 const unit = () => settings.get_string('temp-unit') || 'C';
+const pct = (v, digits = 0) => `${fmt.num(v, digits)}${getLanguage() === 'fa' ? '٪' : '%'}`;
+const has = v => v !== null && v !== undefined;
+const scoreText = d => (typeof d.health?.score === 'number' ? fmt.num(d.health.score) : '—');
+const sortByHealth = list => [...list].sort((a, b) =>
+    (LEVEL_ORDER[a.health?.level] ?? 2) - (LEVEL_ORDER[b.health?.level] ?? 2)
+    || (a.health?.score ?? 101) - (b.health?.score ?? 101));
+
+/** Level chip: dot + text, colored by level (never by color alone). */
+function chip(level, text = null) {
+    return `<span class="chip chip-${lvl(level)}"><i></i>${esc(text ?? fmt.levelLabel(level))}</span>`;
+}
+
+function emptyBig(text) {
+    return `<div class="empty big">${icon('hdd', 'empty-ico')}<p>${esc(text)}</p></div>`;
+}
+
+// ------------------------------------------------------------------ theme
+
+/** settings.theme: auto | light | dark -> html[data-theme] (auto follows the system). */
+function applyTheme() {
+    document.documentElement.dataset.theme = settings.get_string('theme') || 'auto';
+}
+
+function effectiveDark() {
+    const t = settings.get_string('theme') || 'auto';
+    return t === 'dark' || (t === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+}
 
 // ------------------------------------------------------------------ top bar + banner
 
@@ -33,6 +64,21 @@ function renderStatus() {
         el.textContent = `${_('{n} disks', {n: disks().length})} · ${_('updated {t}', {t: fmt.ago(snap.state?.generated)})}`;
     else
         el.textContent = snap.status === 'loading' ? _('Loading…') : '';
+}
+
+function renderNav() {
+    const d = disks().find(x => x.key === selected);
+    for (const b of document.querySelectorAll('#nav [data-view]')) {
+        const on = b.dataset.view === view;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-current', on ? 'page' : 'false');
+        b.disabled = b.dataset.view !== 'dashboard' && !d;
+    }
+    const tb = $('#btn-theme');
+    const dark = effectiveDark();
+    tb.querySelector('.ico').style.setProperty('--i', `url(/icons/${dark ? 'light-mode' : 'dark-mode'}.svg)`);
+    tb.title = _(dark ? 'Light' : 'Dark');
+    tb.setAttribute('aria-label', `${_('Theme')}: ${tb.title}`);
 }
 
 function renderBanner() {
@@ -63,7 +109,7 @@ function renderBanner() {
         return;
     el.innerHTML = `${icon('warning', 'banner-ico')}
         <div class="banner-text"><strong>${esc(title)}</strong>${body ? `<p>${esc(body)}</p>` : ''}</div>
-        ${action ? `<button class="btn btn-accent" id="btn-service" ${serviceBusy ? 'disabled' : ''}>${esc(serviceBusy ? _('Waiting…') : action)}</button>` : ''}`;
+        ${action ? `<button class="btn btn-primary" id="btn-service" ${serviceBusy ? 'disabled' : ''}>${esc(serviceBusy ? _('Waiting…') : action)}</button>` : ''}`;
     $('#btn-service')?.addEventListener('click', installService);
 }
 
@@ -80,79 +126,162 @@ async function installService() {
     await refreshState();
 }
 
-// ------------------------------------------------------------------ disk list
+// ------------------------------------------------------------------ dashboard
 
-function renderList() {
-    const list = $('#disk-list');
-    const shown = disks().filter(d => !hidden().includes(d.key));
-    if (!shown.length) {
-        list.innerHTML = `<div class="empty">${esc(snap.status === 'loading' ? _('Loading…') : _('No disks found'))}</div>`;
-        return;
-    }
-    const def = settings.get_string('default-disk');
-    list.innerHTML = shown.map(d => {
-        const h = d.health ?? {};
-        const [tt, tl] = tempText(settings, d);
-        const L = lvl(h.level);
-        const meta = [`<span class="badge badge-kind">${esc(fmt.kindLabel(d))}</span>`,
-            `<bdi class="meta-dev">${esc(deviceName(d))}</bdi>`,
-            d.capacity ? `<bdi>${esc(fmt.bytes(d.capacity))}</bdi>` : ''].filter(Boolean);
-        const stats = [`<span class="cstat lvl-text t-${L}"><i class="dot dot-${L}"></i>${esc(fmt.levelLabel(h.level))}</span>`];
-        if (tt !== '—')
-            stats.push(`<span class="cstat t-${lvl(tl)}">${icon('lh-thermometer-symbolic')}<bdi>${esc(tt)}</bdi></span>`);
-        if (typeof d.power_on_hours === 'number')
-            stats.push(`<span class="cstat muted">${icon('lh-clock-symbolic')}<bdi>${esc(fmt.hours(d.power_on_hours))}</bdi></span>`);
-        return `<button class="card lvl-${L} ${d.key === selected ? 'selected' : ''}" data-key="${esc(d.key)}">
-          <span class="card-ring">${ring(typeof h.score === 'number' ? h.score : null, h.level, 46, 5)}</span>
-          <span class="card-main">
-            <span class="card-top"><span class="card-title">${esc(displayName(settings, d))}</span>
-              <span class="star ${d.key === def ? 'on' : ''}" role="button" tabindex="0" data-star="${esc(d.key)}"
-                title="${esc(_('Set as default disk'))}">${icon(d.key === def ? 'star-fill' : 'star')}</span></span>
-            <span class="card-meta">${meta.join('<i class="sep"></i>')}</span>
-            <span class="card-stats">${stats.join('')}</span>
-          </span>
-        </button>`;
+function diskCard(d, isDefault) {
+    const h = d.health ?? {};
+    const [tt, tl] = tempText(settings, d);
+    const meta = [fmt.kindLabel(d), deviceName(d), d.capacity ? fmt.bytes(d.capacity) : ''].filter(Boolean).join(' · ');
+    return `<button class="dcard ${isDefault ? 'hero' : ''}" data-open="${esc(d.key)}">
+      <span class="dcard-top">
+        <span class="dcard-name"><b>${esc(displayName(settings, d))}</b>
+          <small>${isDefault ? icon('star-fill', 'dc-star') : ''}<bdi>${esc(meta)}</bdi></small></span>
+        <span class="dcard-score">${esc(scoreText(d))}</span>
+      </span>
+      <span class="dcard-foot">${chip(h.level)}<span class="dcard-temp ${tl !== 'ok' && tl !== 'unknown' ? `t-${lvl(tl)}` : ''}">${esc(tt)}</span></span>
+    </button>`;
+}
+
+function chartCard(title, sub, body, cls = '') {
+    return `<section class="card chart ${cls}"><header class="chart-head"><h3>${esc(title)}</h3>${sub ? `<small>${esc(sub)}</small>` : ''}</header>${body}</section>`;
+}
+
+/** Temperature of every disk as a bar, hottest first, with the warning threshold of its type. */
+function tempsChart(list) {
+    const rows = list.filter(d => typeof d.temperature?.current === 'number')
+        .sort((a, b) => b.temperature.current - a.temperature.current);
+    if (!rows.length)
+        return chartCard(_('Temperature'), '', `<p class="empty">${esc(_('No history yet'))}</p>`);
+    const pos = c => Math.max(3, Math.min(100, (c - 20) / 60 * 100));
+    const body = `<div class="trows">${rows.map(d => {
+        const t = d.temperature.current;
+        const [w] = fmt.tempThresholds(settings, d);
+        const tl = fmt.tempLevel(settings, d);
+        return `<div class="trow" title="${esc(displayName(settings, d))}">
+          <bdi class="row-name">${esc(displayName(settings, d))}</bdi>
+          <span class="tbar"><i class="tfill lvl-${lvl(tl === 'ok' ? 'good' : tl)}" style="inline-size:${pos(t).toFixed(1)}%"></i><i class="tmark" style="inset-inline-start:${pos(w).toFixed(1)}%"></i></span>
+          <b class="${tl === 'ok' ? '' : `t-${lvl(tl)}`}">${esc(fmt.temp(t, unit(), true))}</b></div>`;
+    }).join('')}</div>`;
+    return chartCard(_('Temperature'), `${_('Now')} · | = ${_('Warning')}`, body);
+}
+
+function usageDates(list, n = 14) {
+    const set = new Set();
+    for (const d of list)
+        for (const x of d.usage?.days ?? [])
+            set.add(x.date);
+    return [...set].sort().slice(-n);
+}
+
+const hourClass = h => (!has(h) ? 'none' : h <= 0 ? 'h0' : h < 3 ? 'h1' : h < 6 ? 'h2' : h < 10 ? 'h3' : 'h4');
+
+function heatCells(d, dates) {
+    const m = new Map((d.usage?.days ?? []).map(x => [x.date, x.hours]));
+    return dates.map(day => {
+        const h = m.get(day);
+        return `<i class="hc ${hourClass(h)}" title="${esc(day)} · ${esc(has(h) ? fmt.hours(h) : '—')}"></i>`;
     }).join('');
 }
 
-// ------------------------------------------------------------------ details
-
-function renderDetail() {
-    const el = $('#detail');
-    const d = disks().find(x => x.key === selected);
-    if (!d) {
-        el.innerHTML = `<div class="empty big">${icon('hdd', 'empty-ico')}<p>${esc(snap.status === 'loading' ? _('Loading…') : _('No disks found'))}</p></div>`;
-        return;
-    }
-    const h = d.health ?? {};
-    const badges = [
-        `<span class="badge badge-kind">${esc(fmt.kindLabel(d))}</span>`,
-        `<span class="badge">${esc(fmt.bytes(d.capacity))}</span>`,
-        `<span class="badge mono">${esc(deviceId(d))}</span>`,
-        d.drive_letters?.length ? `<span class="badge">${esc(d.drive_letters.join(' '))}</span>` : '',
-        d.bus === 'usb' ? `<span class="badge">${esc(_('USB'))}</span>` : '',
-        d.smart?.standby ? `<span class="badge">${esc(_('Standby'))}</span>` : '',
-    ].join('');
-    const tabs = [['overview', 'Overview'], ['smart', 'SMART'], ['tests', 'Self-tests'], ['info', 'Information']];
-    el.innerHTML = `
-      <header class="detail-head">
-        <span class="detail-icon">${icon(kindIcon(d))}</span>
-        <div class="detail-titles"><h2>${esc(displayName(settings, d))}</h2><div class="badges">${badges}</div></div>
-        <div class="ringbox">${ring(h.score, h.level, 78, 7)}<span class="t-${lvl(h.level)} ring-level">${esc(fmt.levelLabel(h.level))}</span></div>
-      </header>
-      <nav class="tabs" role="tablist">${tabs.map(([id, t]) =>
-        `<button role="tab" class="tab ${id === tab ? 'on' : ''}" data-tab="${id}" aria-selected="${id === tab}">${esc(_(t))}</button>`).join('')}</nav>
-      <div class="tab-body">${tab === 'smart' ? smartTab(d) : tab === 'tests' ? testsTab(d) : tab === 'info' ? infoTab(d) : overviewTab(d)}</div>`;
+/** Hours powered on per day, one row per disk. */
+function usageChart(list) {
+    const dates = usageDates(list);
+    if (!dates.length)
+        return chartCard(_('Hours per day'), '', `<p class="empty">${esc(_('Usage history fills in day by day.'))}</p>`);
+    const body = `<div class="hrows" style="--days:${dates.length}">${list.map(d => `<div class="hrow">
+        <bdi class="row-name">${esc(displayName(settings, d))}</bdi><span class="hcells">${heatCells(d, dates)}</span></div>`).join('')}</div>
+      <div class="legend"><i class="hc none"></i><i class="hc h1"></i><i class="hc h2"></i><i class="hc h3"></i><i class="hc h4"></i></div>`;
+    return chartCard(_('Hours per day'), _('Usage'), body);
 }
+
+const weekday = date => new Date(`${date}T12:00:00`).toLocaleDateString(getLanguageTag(),
+    {weekday: ['fa', 'ar'].includes(getLanguage()) ? 'narrow' : 'short'});
+
+/** Bytes written per day: [[date, bytes]] of the last `n` days (sum over `list`). */
+function writtenPerDay(list, n = 7) {
+    return usageDates(list, n).map(date => [date, list.reduce((sum, d) =>
+        sum + ((d.usage?.days ?? []).find(x => x.date === date)?.written ?? 0), 0)]);
+}
+
+function writesBars(days) {
+    const max = Math.max(...days.map(([, v]) => v), 1);
+    return `<div class="wbars">${days.map(([date, v]) => {
+        const peak = v === max && v > 0;
+        return `<span class="wcol ${peak ? 'peak' : ''}" title="${esc(date)} · ${esc(fmt.bytes(v))}">
+          <span class="wtrack"><i style="block-size:${Math.max(4, v / max * 100).toFixed(1)}%">${peak ? `<span class="wlabel">${esc(fmt.bytes(v))}</span>` : ''}</i></span>
+          <small>${esc(weekday(date))}</small></span>`;
+    }).join('')}</div>`;
+}
+
+function writesChart(list) {
+    const days = writtenPerDay(list);
+    if (!days.some(([, v]) => v > 0))
+        return chartCard(_('Written per day'), '', `<p class="empty">${esc(_('Usage history fills in day by day.'))}</p>`);
+    return chartCard(_('Written per day'), _('All disks'), writesBars(days));
+}
+
+function dashboardView() {
+    const all = shownDisks();
+    if (!all.length)
+        return emptyBig(snap.status === 'loading' ? _('Loading…') : _('No disks found'));
+    const count = {critical: 0, warning: 0, good: 0, unknown: 0};
+    for (const d of all)
+        count[d.health?.level in count ? d.health.level : 'unknown']++;
+    const kinds = [...new Set(all.map(d => d.kind))];
+    if (!kinds.includes(dashFilter))
+        dashFilter = 'all';
+    const list = sortByHealth(all.filter(d => dashFilter === 'all' || d.kind === dashFilter));
+    const def = settings.get_string('default-disk');
+    const testable = all.filter(d => d.smart?.available && !d.smart?.standby && !d.self_test?.running);
+    const filters = [['all', _('All'), all.length], ...kinds.map(k => [k, fmt.kindLabel({kind: k}), all.filter(d => d.kind === k).length])];
+    return `
+      <section class="page-head">
+        <div class="head-title">
+          <h1>${esc(_('{n} disks', {n: all.length}))}</h1>
+          <div class="chip-row">${Object.entries(count).filter(([, n]) => n).map(([k, n]) => chip(k, `${fmt.levelLabel(k)} ${fmt.num(n)}`)).join('')}</div>
+        </div>
+        ${testable.length ? `<button class="btn btn-primary btn-pill" data-testall>${esc(_('Run short test'))}<span class="btn-dot">${icon('play')}</span></button>` : ''}
+      </section>
+      ${kinds.length > 1 ? `<div class="filters" role="group" aria-label="${esc(_('Filter'))}">${filters.map(([id, t, n]) =>
+        `<button class="${dashFilter === id ? 'on' : ''}" aria-pressed="${dashFilter === id}" data-dfilter="${esc(id)}">${esc(t)} <b>${esc(fmt.num(n))}</b></button>`).join('')}</div>` : ''}
+      <section class="disk-grid">${list.map(d => diskCard(d, d.key === def)).join('')}</section>
+      <section class="dash-charts">${tempsChart(all)}${usageChart(all)}${writesChart(all)}</section>`;
+}
+
+// ------------------------------------------------------------------ one disk: shared head
+
+function switcher(d) {
+    return `<div class="switcher" role="tablist" aria-label="${esc(_('Disks'))}">${shownDisks().map(x => `
+      <button role="tab" class="sw ${x.key === d.key ? 'on' : ''}" aria-selected="${x.key === d.key}" data-disk="${esc(x.key)}">
+        <span class="sw-dot lvl-${lvl(x.health?.level)}">${icon(kindIcon(x))}</span><bdi>${esc(displayName(settings, x))}</bdi><b>${esc(scoreText(x))}</b>
+      </button>`).join('')}</div>`;
+}
+
+function diskHead(d) {
+    const isDef = settings.get_string('default-disk') === d.key;
+    const badges = [
+        fmt.kindLabel(d), d.capacity ? fmt.bytes(d.capacity) : null, deviceId(d),
+        d.drive_letters?.length ? d.drive_letters.join(' ') : null,
+        d.bus === 'usb' ? _('USB') : null, d.smart?.standby ? _('Standby') : null,
+    ].filter(Boolean);
+    return `<section class="page-head">
+        <div class="head-title">
+          <h1 class="disk-title"><bdi>${esc(displayName(settings, d))}</bdi></h1>
+          <div class="chip-row">${badges.map((b, i) => `<span class="badge ${i === 0 ? 'badge-ink' : ''}"><bdi>${esc(b)}</bdi></span>`).join('')}</div>
+        </div>
+        <div class="head-actions">
+          <button class="btn btn-pill" data-star="${esc(d.key)}" aria-pressed="${isDef}">${icon(isDef ? 'star-fill' : 'star')}${esc(isDef ? _('Default disk') : _('Set as default disk'))}</button>
+          <button class="btn btn-pill" data-rename>${icon('pencil')}${esc(_('Display name'))}</button>
+        </div>
+      </section>
+      ${shownDisks().length > 1 ? switcher(d) : ''}`;
+}
+
+// ------------------------------------------------------------------ one disk: overview
 
 function issueRow(i) {
     return `<div class="issue issue-${lvl(i.severity === 'info' ? 'info' : i.severity)} sev-${esc(i.severity)}">
       ${icon(SEVERITY_ICON[i.severity] ?? 'info')}<span>${esc(fmt.issueText(i, unit()))}</span></div>`;
-}
-
-function tile(iconName, caption, value, sub = '', level = null) {
-    return `<div class="tile"><div class="tile-head">${icon(iconName)}<span>${esc(caption)}</span></div>
-      <div class="tile-value ${level ? `t-${lvl(level)}` : ''}">${esc(value)}</div><div class="tile-sub">${esc(sub)}</div></div>`;
 }
 
 /** Read test summary: [text, sub, level] */
@@ -171,136 +300,211 @@ function readTestSummary(d) {
     return [_('No errors'), fmt.ago(rt.finished), 'good'];
 }
 
-function volumesPanel(d) {
-    if (!d.volumes?.length)
-        return '';
-    const rows = d.volumes.map(v => {
-        const used = v.size ? (v.size - (v.free ?? 0)) / v.size * 100 : 0;
-        const lv = used >= 95 ? 'crit' : used >= 85 ? 'warn' : 'good';
-        return `<div class="vol">
-          <div class="vol-top"><b>${esc(v.letter)}</b><span class="muted">${esc([v.label, v.fs].filter(Boolean).join(' · '))}</span>
-            ${v.health && v.health !== 'Healthy' ? `<span class="badge badge-warn">${esc(v.health)}</span>` : ''}
-            <span class="vol-free"><bdi>${esc(fmt.bytes(v.free))}</bdi> ${esc(_('free'))} / <bdi>${esc(fmt.bytes(v.size))}</bdi></span></div>
-          <span class="bar"><i class="fill-${lv}" style="inline-size:${used.toFixed(1)}%"></i></span></div>`;
-    }).join('');
-    return `<section class="panel"><h3>${esc(_('Volumes'))}</h3>${rows}</section>`;
+function stat(caption, value, sub = '', level = null, cls = '') {
+    return `<section class="card stat ${cls}"><span class="cap">${esc(caption)}</span>
+      <b class="stat-value ${level ? `t-${lvl(level)}` : ''}"><bdi>${esc(value)}</bdi></b>${sub ? `<small><bdi>${esc(sub)}</bdi></small>` : ''}</section>`;
 }
 
-function flashTiles(d) {
+function healthCard(d) {
+    const h = d.health ?? {};
+    const issues = h.issues ?? [];
+    const score = typeof h.score === 'number' ? Math.max(0, Math.min(100, h.score)) : null;
+    return `<section class="card health span-2">
+        <div class="health-top">
+          <div><span class="cap">${esc(_('Health score'))}</span>
+            <div class="score-row"><b class="score-big">${esc(scoreText(d))}</b>${chip(h.level)}</div></div>
+          ${score === null ? '' : `<div class="score-meter" role="img" aria-label="${esc(_('Health score'))} ${esc(fmt.num(score))}">
+            <span class="score-track"><i class="score-fill lvl-${lvl(h.level)}" style="inline-size:${score}%"></i></span>
+            <span class="score-scale"><span>${esc(fmt.num(0))}</span><span>${esc(fmt.num(100))}</span></span></div>`}
+        </div>
+        <div class="issues">${issues.length ? issues.map(issueRow).join('')
+            : `<div class="issue issue-good">${icon('ok')}<span>${esc(_('No problems found'))}</span></div>`}</div>
+      </section>`;
+}
+
+function lifeCard(d) {
+    const life = d.life_remaining;
+    if (typeof life !== 'number') {
+        const [smText, smSub, smLevel] = fmt.smartStatus(d);
+        return stat(_('SMART status'), smText, smSub, smLevel, 'center');
+    }
+    const r = 54, c = 2 * Math.PI * r;
+    const level = life <= 10 ? 'critical' : life <= 30 ? 'warning' : 'good';
+    return `<section class="card life center">
+        <svg class="life-ring lvl-${lvl(level)}" viewBox="0 0 128 128" role="img" aria-label="${esc(_('Life remaining'))} ${esc(pct(life))}">
+          <circle class="life-track" cx="64" cy="64" r="${r}"/>
+          <circle class="life-fill" cx="64" cy="64" r="${r}" stroke-dasharray="${(c * Math.max(0, Math.min(100, life)) / 100).toFixed(1)} 999" transform="rotate(-90 64 64)"/>
+        </svg>
+        <b class="life-value">${esc(pct(life))}</b>
+        <span class="cap">${esc(_('Life remaining'))}</span>
+        ${d.kind !== 'hdd' && d.life_source ? `<small>${esc(d.life_source)}</small>` : ''}
+      </section>`;
+}
+
+function powerCard(d) {
+    const days = (d.usage?.days ?? []).slice(-14);
+    const dates = days.map(x => x.date);
+    return `<section class="card stat">
+        <span class="cap">${esc(_('Power-on time'))}</span>
+        <b class="stat-value"><bdi>${esc(fmt.hours(d.power_on_hours))}</bdi></b>
+        <small><bdi>${esc(fmt.duration(d.power_on_hours))}</bdi>${typeof d.usage?.today_hours === 'number' ? ` · ${esc(_('Today'))} ${esc(fmt.hours(d.usage.today_hours))}` : ''}</small>
+        ${dates.length ? `<span class="cap mt">${esc(_('Hours per day'))}</span><span class="hcells strip" style="--days:${dates.length}">${heatCells(d, dates)}</span>` : ''}
+      </section>`;
+}
+
+function writesCard(d) {
+    const days = writtenPerDay([d]);
+    if (!days.some(([, v]) => v > 0))
+        return stat(_('Data written'), fmt.bytes(d.data_written, d.data_approx), _('Total'));
+    return `<section class="card chart"><header class="chart-head"><h3>${esc(_('Written per day'))}</h3></header>${writesBars(days)}</section>`;
+}
+
+function dataCard(d) {
+    const w = d.data_written, r = d.data_read;
+    const [smText, , smLevel] = fmt.smartStatus(d);
+    return `<section class="card stat">
+        <div class="two"><span><span class="cap">${esc(_('Data written'))}</span><b class="stat-mid"><bdi>${esc(fmt.bytes(w, d.data_approx))}</bdi></b></span>
+          <span><span class="cap">${esc(_('Data read'))}</span><b class="stat-mid"><bdi>${esc(fmt.bytes(r, d.data_approx))}</bdi></b></span></div>
+        ${w || r ? `<span class="ratio"><i style="flex:${w || 0}"></i><i style="flex:${r || 0}"></i></span>` : ''}
+        <div class="mini-kv">
+          ${kv(_('Power cycles'), has(d.power_cycles) ? fmt.num(d.power_cycles) : null)}
+          ${kv(_('SMART status'), smText, smLevel)}
+          ${kv(_('Capacity'), d.capacity ? fmt.bytes(d.capacity) : null)}
+        </div>
+      </section>`;
+}
+
+function volumesCard(d) {
+    if (d.volumes?.length) {
+        return `<section class="card span-3 vols"><header class="chart-head"><h3>${esc(_('Volumes'))}</h3></header><div class="vol-grid">${d.volumes.map(v => {
+            const used = v.size ? (v.size - (v.free ?? 0)) / v.size * 100 : 0;
+            const lv = used >= 95 ? 'crit' : used >= 85 ? 'warn' : 'good';
+            return `<div class="vol">
+              <b class="vol-letter" dir="ltr">${esc(v.letter)}</b>
+              <div class="vol-main"><div class="vol-top"><bdi>${esc([v.label, v.fs].filter(Boolean).join(' · '))}</bdi>
+                ${v.health && v.health !== 'Healthy' ? `<span class="badge badge-warn">${esc(v.health)}</span>` : ''}
+                <span class="vol-free"><bdi>${esc(fmt.bytes(v.free))}</bdi> ${esc(_('free'))} / <bdi>${esc(fmt.bytes(v.size))}</bdi></span></div>
+                <span class="bar"><i class="fill-${lv}" style="inline-size:${used.toFixed(1)}%"></i></span></div></div>`;
+        }).join('')}</div></section>`;
+    }
+    const segs = fmt.partitionSegments(d);
+    if (!segs.length)
+        return '';
+    return `<section class="card span-3 vols"><header class="chart-head"><h3>${esc(_('Partitions'))}</h3><small>${esc(fmt.partitionTableName(d.partitions?.table))}</small></header>
+      <div class="part-bar">${segs.map(s => `<i class="${s.kind === 'free' ? 'free' : ''}" style="flex:${s.width}" title="${esc(fmt.partitionTitle(s))}"></i>`).join('')}</div>
+      <div class="vol-grid">${segs.filter(s => s.kind !== 'free').map(s => {
+          const u = fmt.partitionUsage(s);
+          const used = u ? u.used / u.size * 100 : null;
+          return `<div class="vol"><div class="vol-main"><div class="vol-top"><bdi><b>${esc(fmt.partitionTitle(s))}</b> · ${esc(fmt.partitionFs(s))}</bdi>
+            <span class="vol-free"><bdi>${esc(fmt.bytes(s.size))}</bdi></span></div>
+            ${used === null ? '' : `<span class="bar"><i class="fill-${used >= 95 ? 'crit' : used >= 85 ? 'warn' : 'good'}" style="inline-size:${used.toFixed(1)}%"></i></span>`}</div></div>`;
+      }).join('')}</div></section>`;
+}
+
+function livePanel(d) {
+    const t = d.temperature ?? {};
+    const [tt, tl] = tempText(settings, d);
+    const [w, c] = fmt.tempThresholds(settings, d);
+    const pos = v => Math.max(0, Math.min(100, (v - 20) / 70 * 100));
+    const chips = [[_('Min 24h'), t.min_24h], [_('Max 24h'), t.max_24h], [_('Lifetime max'), t.lifetime_max]].filter(([, v]) => has(v));
+    return `<aside class="live" aria-label="${esc(_('Temperature'))}">
+        <div class="live-head">${icon('lh-thermometer-symbolic')}<span>${esc(_('Temperature'))}</span>
+          ${t.source ? `<small>${esc(_('source: {s}', {s: t.source}))}</small>` : ''}</div>
+        <div class="live-temp ${tl === 'ok' || tl === 'unknown' ? '' : `t-${lvl(tl)}`}">${esc(tt)}</div>
+        ${t.standby ? `<p class="live-note">${esc(_('Sleeping (not woken up)'))}</p>` : ''}
+        <div class="live-spark">${sparkline(t.history, 'good', 92)}</div>
+        ${(t.history ?? []).length < 2 ? `<p class="live-note">${esc(_('No history yet'))}</p>` : `<p class="live-note">${esc(_('Last 24 hours'))}</p>`}
+        ${chips.length ? `<div class="live-chips">${chips.map(([k, v]) => `<span><small>${esc(k)}</small><b>${esc(fmt.temp(v, unit(), true))}</b></span>`).join('')}</div>` : ''}
+        ${typeof t.current === 'number' && w && c ? `<div class="gauge">
+          <div class="gauge-bar" dir="ltr"><i style="flex:${Math.max(1, w - 20)}"></i><i style="flex:${Math.max(1, c - w)}"></i><i style="flex:${Math.max(1, 90 - c)}"></i>
+            <b class="gauge-mark" style="left:${pos(t.current).toFixed(1)}%"></b></div>
+          <div class="gauge-labels" dir="ltr"><span style="left:${pos(w).toFixed(1)}%">${esc(fmt.temp(w, unit(), true))}</span><span style="left:${pos(c).toFixed(1)}%">${esc(fmt.temp(c, unit(), true))}</span></div>
+        </div>` : ''}
+      </aside>`;
+}
+
+function flashCards(d) {
     const ev = d.windows?.events ?? {};
     const errs = (ev.bad_blocks || 0) + (ev.controller || 0) + (ev.paging || 0) + (ev.retried || 0);
     const [rtText, rtSub, rtLevel] = readTestSummary(d);
     const winHealth = {Healthy: _('Good'), Warning: _('Warning'), Unhealthy: _('Critical')}[d.windows?.health] ?? (d.windows?.health || '—');
     const winLevel = {Healthy: 'good', Warning: 'warning', Unhealthy: 'critical'}[d.windows?.health] ?? null;
-    return `<div class="tiles">
-        ${tile('play', _('Read test'), rtText, rtSub, rtLevel)}
-        ${tile('warning', _('Disk errors (30 days)'), fmt.num(errs), '', errs > 0 ? (ev.bad_blocks ? 'critical' : 'warning') : 'good')}
-        ${tile('shield', _('Windows status'), winHealth, d.windows?.status ?? '', winLevel)}
-        ${tile('lh-read-symbolic', _('Average speed'), d.read_test?.avg_mbps ? _('{v} MB/s', {v: fmt.num(d.read_test.avg_mbps, 1)}) : '—',
-            d.read_test?.min_mbps ? `${_('Slowest')}: ${_('{v} MB/s', {v: fmt.num(d.read_test.min_mbps, 1)})}` : '')}
-        ${tile('flash', _('Capacity'), fmt.bytes(d.capacity || d.windows?.size), deviceName(d))}
-      </div>`;
+    return `${stat(_('Read test'), rtText, rtSub, rtLevel)}
+      ${stat(_('Disk errors (30 days)'), fmt.num(errs), '', errs > 0 ? (ev.bad_blocks ? 'critical' : 'warning') : 'good')}
+      ${stat(_('Windows status'), winHealth, d.windows?.status ?? '', winLevel)}
+      ${stat(_('Average speed'), d.read_test?.avg_mbps ? _('{v} MB/s', {v: fmt.num(d.read_test.avg_mbps, 1)}) : '—',
+        d.read_test?.min_mbps ? `${_('Slowest')}: ${_('{v} MB/s', {v: fmt.num(d.read_test.min_mbps, 1)})}` : '')}`;
 }
 
-function overviewTab(d) {
-    const t = d.temperature ?? {};
-    const issues = d.health?.issues ?? [];
-    const [tt, tl] = tempText(settings, d);
-    const life = d.life_remaining;
-    const [smText, smSub, smLevel] = fmt.smartStatus(d);
-    const lifeLevel = life === null || life === undefined ? null : life <= 10 ? 'critical' : life <= 30 ? 'warning' : 'good';
-    const tSub = t.standby ? _('Sleeping (not woken up)') : t.source ? _('source: {s}', {s: t.source}) : '';
-
-    const lvlTemp = fmt.tempLevel(settings, d);
-    const issuesHtml = `<section class="panel issues">${issues.length ? issues.map(issueRow).join('')
-        : `<div class="issue issue-good">${icon('ok')}<span>${esc(_('No problems found'))}</span></div>`}</section>`;
-    if (d.kind === 'flash')
-        return `${issuesHtml}${flashTiles(d)}${volumesPanel(d)}`;
-    return `
-      ${issuesHtml}
-      <div class="tiles">
-        ${tile('lh-thermometer-symbolic', _('Temperature'), tt, tSub, tl)}
-        ${tile('lh-clock-symbolic', _('Power-on time'), fmt.hours(d.power_on_hours), fmt.duration(d.power_on_hours))}
-        ${tile('lh-life-symbolic', _('Life remaining'), life === null || life === undefined ? '—' : fmt.percent(life), d.kind === 'hdd' ? '' : d.life_source ?? '', lifeLevel)}
-        ${tile('lh-heart-symbolic', _('SMART status'), smText, smSub, smLevel)}
-        ${tile('lh-write-symbolic', _('Data written'), fmt.bytes(d.data_written, d.data_approx))}
-        ${tile('lh-read-symbolic', _('Data read'), fmt.bytes(d.data_read, d.data_approx))}
-        ${tile('lh-power-symbolic', _('Power cycles'), fmt.num(d.power_cycles))}
-        ${tile('hdd', _('Capacity'), fmt.bytes(d.capacity), deviceName(d))}
-      </div>
-      <section class="panel">
-        <h3>${esc(_('Temperature'))} — ${esc(_('Last 24 hours'))}</h3>
-        ${sparkline(t.history, lvlTemp === 'ok' ? 'good' : lvlTemp, 110)}
-        <div class="temp-stats">
-          <div><span>${esc(_('Now'))}</span><b>${esc(fmt.temp(t.current, unit()))}</b></div>
-          <div><span>${esc(_('Min 24h'))}</span><b>${esc(fmt.temp(t.min_24h, unit()))}</b></div>
-          <div><span>${esc(_('Max 24h'))}</span><b>${esc(fmt.temp(t.max_24h, unit()))}</b></div>
-          <div><span>${esc(_('Lifetime max'))}</span><b>${esc(fmt.temp(t.lifetime_max, unit()))}</b></div>
-        </div>
-        ${(t.history ?? []).length < 2 ? `<p class="muted">${esc(_('No history yet'))}</p>` : ''}
-      </section>
-      ${volumesPanel(d)}`;
+function diskView(d) {
+    const cards = d.kind === 'flash'
+        ? `${healthCard(d)}${flashCards(d)}${volumesCard(d)}`
+        : `${healthCard(d)}${lifeCard(d)}${powerCard(d)}${writesCard(d)}${dataCard(d)}${volumesCard(d)}`;
+    return `${diskHead(d)}<div class="disk-body"><div class="bento">${cards}</div>${d.kind === 'flash' ? '' : livePanel(d)}</div>`;
 }
 
-function infoTab(d) {
-    const groups = featureGroups(d);
-    const sections = specSections(d, unit());
-    const ps = powerStates(d);
-    const all = groups.flatMap(([, items]) => items);
-    const yes = all.filter(f => f.supported).length;
-    const show = f => featFilter === 'all' || (featFilter === 'yes') === f.supported;
-    const panel = sec => `<section class="panel spec"><h3>${esc(sec.title)}</h3>
-        ${sec.rows.map(([k, v]) => kv(k, String(v))).join('')}</section>`;
-    const bySec = id => sections.find(x => x.id === id);
-    const vols = (d.volumes ?? []).filter(v => v.letter);
-    const volPanel = vols.length ? `<section class="panel spec"><h3>${esc(_('Logical drives'))}</h3>
-        ${vols.map(v => kv(`⁦${v.letter}⁩`, [v.label, v.fs, fmt.bytes(v.size)].filter(Boolean).join(' · '))).join('')}</section>` : '';
+// ------------------------------------------------------------------ one disk: SMART
 
-    const filterBtn = (id, label, n) => `<button class="${featFilter === id ? 'on' : ''}" data-ffilter="${id}">${esc(label)} <b>${esc(fmt.num(n))}</b></button>`;
-    const featHtml = all.length ? `
-      <section class="panel">
-        <div class="panel-head"><h3>${esc(_('Features'))}</h3>
-          <div class="chips">${filterBtn('all', _('All'), all.length)}${filterBtn('yes', _('Supported'), yes)}${filterBtn('no', _('Not supported'), all.length - yes)}</div></div>
-        ${groups.map(([title, items]) => {
-            const rows = items.filter(show);
-            return rows.length ? `<div class="feat-group">${groups.length > 1 ? `<h4>${esc(title)}</h4>` : ''}<div class="feat-list">${rows.map(f => `
-              <div class="frow ${f.supported ? 'on' : 'off'}" title="${esc(f.supported ? _('Supported') : _('Not supported'))}">
-                <span class="fi">${icon(f.supported ? 'check' : 'close')}</span>
-                <span class="fname"><b>${esc(f.label)}</b>${f.desc ? `<small>${esc(f.desc)}</small>` : ''}</span>
-                ${f.supported && f.detail ? `<span class="fstate">${esc(f.detail)}</span>` : ''}
-              </div>`).join('')}</div></div>` : '';
-        }).join('')}
-      </section>` : `<p class="empty">${esc(_('This disk did not report its features.'))}</p>`;
-
-    const psHtml = ps.length ? `
-      <section class="panel"><h3>${esc(_('Power states'))}</h3>
-        <div class="table-wrap"><table class="table">
-          <thead><tr><th>#</th><th>${esc(_('Max power'))}</th><th>${esc(_('Type'))}</th><th>${esc(_('Entry latency'))}</th><th>${esc(_('Exit latency'))}</th></tr></thead>
-          <tbody>${ps.map(p => {
-              const lat = us => (!us ? '—' : us >= 1000 ? _('{v} ms', {v: fmt.num(us / 1000, 1)}) : _('{v} µs', {v: fmt.num(us)}));
-              return `<tr><td>PS${esc(p.id)}</td>
-                <td>${p.watts === null ? '—' : esc(_('{v} W', {v: fmt.num(p.watts, 2)}))}</td>
-                <td><span class="badge ${p.idle ? '' : 'badge-good'}">${esc(p.idle ? _('Sleep') : _('Active'))}</span></td>
-                <td>${esc(lat(p.entry))}</td><td>${esc(lat(p.exit))}</td></tr>`;
-          }).join('')}</tbody>
-        </table></div></section>` : '';
-
-    const top = [bySec('summary'), bySec('link')].filter(Boolean).map(panel).join('') + volPanel;
-    const rest = sections.filter(x => !['summary', 'link'].includes(x.id)).map(panel).join('');
-    return `<div class="spec-grid">${top}</div>${featHtml}<div class="spec-grid">${rest}</div>${psHtml}`;
+/** Half-circle gauge; frac 0..1, tick = threshold 0..1 (or null). */
+function gauge(label, value, frac, tick, level, sub) {
+    const len = Math.PI * 50;
+    const a = Math.PI * (1 - (tick ?? 0));
+    const tk = tick === null ? '' : `<line class="g-tick" x1="${(60 + 42 * Math.cos(a)).toFixed(1)}" y1="${(60 - 42 * Math.sin(a)).toFixed(1)}" x2="${(60 + 58 * Math.cos(a)).toFixed(1)}" y2="${(60 - 58 * Math.sin(a)).toFixed(1)}"/>`;
+    return `<section class="card gauge-card">
+        <svg viewBox="0 0 120 68" class="g lvl-${lvl(level)}" role="img" aria-label="${esc(label)} ${esc(value)}">
+          <path class="g-track" d="M10 60 A50 50 0 0 1 110 60"/>
+          <path class="g-fill" d="M10 60 A50 50 0 0 1 110 60" stroke-dasharray="${(len * Math.max(0, Math.min(1, frac))).toFixed(1)} 999"/>${tk}
+        </svg>
+        <b class="g-value">${esc(value)}</b><span class="cap">${esc(label)}</span>${sub ? `<small>${esc(sub)}</small>` : ''}
+      </section>`;
 }
 
-function smartTab(d) {
+function smartSummary(d) {
+    const nv = d.nvme;
+    const c = d.counters ?? {};
+    if (nv) {
+        const cw = nv.critical_warning ?? 0;
+        const [w] = fmt.tempThresholds(settings, d);
+        return `<section class="smart-top">
+          <section class="card hero-card"><b class="hero-num">${esc(cw ? `0x${Number(cw).toString(16)}` : fmt.num(0))}</b>
+            <span><b>${esc(_('Critical warning'))}</b><small>${esc(cw ? fmt.issueText({code: 'nvme_critical_warning', params: {value: `0x${Number(cw).toString(16)}`}}) : _('No problems found'))}</small></span></section>
+          ${has(nv.available_spare) ? gauge(_('Available spare'), pct(nv.available_spare), nv.available_spare / 100, (nv.available_spare_threshold ?? 0) / 100,
+            nv.available_spare <= (nv.available_spare_threshold ?? 0) ? 'critical' : 'good', `${_('Spare threshold')} ${pct(nv.available_spare_threshold ?? 0)}`) : ''}
+          ${has(nv.percentage_used) ? gauge(_('Percentage used'), pct(nv.percentage_used), nv.percentage_used / 100, null,
+            nv.percentage_used >= 90 ? 'critical' : nv.percentage_used >= 70 ? 'warning' : 'good', has(d.life_remaining) ? `${_('Life remaining')} ${pct(d.life_remaining)}` : '') : ''}
+          ${has(nv.temperature) ? gauge(_('Temperature'), fmt.temp(nv.temperature, unit(), true), (nv.temperature - 20) / 70, (w - 20) / 70,
+            fmt.tempLevel(settings, d) === 'ok' ? 'good' : fmt.tempLevel(settings, d), `${_('Warning')} ${fmt.temp(w, unit(), true)}`) : ''}
+        </section>`;
+    }
+    const items = [['reallocated', _('Reallocated sectors')], ['pending', _('Pending sectors')],
+        ['offline_uncorrectable', _('Uncorrectable sectors')], ['crc_errors', _('CRC errors (cable)')], ['grown_defects', _('Grown defects')]]
+        .filter(([k]) => typeof c[k] === 'number');
+    if (!items.length)
+        return '';
+    return `<section class="smart-top">${items.slice(0, 4).map(([k, t], i) => {
+        const v = c[k];
+        return i === 0
+            ? `<section class="card hero-card"><b class="hero-num ${v > 0 ? 'warn' : ''}">${esc(fmt.num(v))}</b><span><b>${esc(t)}</b><small>${esc(v > 0 ? fmt.levelLabel('warning') : _('No problems found'))}</small></span></section>`
+            : stat(t, fmt.num(v), '', v > 0 ? 'warning' : null, 'counter');
+    }).join('')}</section>`;
+}
+
+function smartView(d) {
     const out = [];
     const attrs = d.attributes ?? [];
     if (attrs.length) {
         const cols = ['ID', 'Attribute', 'Value', 'Worst', 'Threshold', 'Raw', 'Status'];
-        out.push(`<section class="panel"><h3>SMART</h3><div class="table-wrap"><table class="table">
-          <thead><tr>${cols.map(c => `<th>${esc(_(c))}</th>`).join('')}</tr></thead><tbody>
-          ${attrs.map(a => `<tr class="row-${esc(a.status)}"><td>${esc(fmt.num(a.id))}</td>
+        out.push(`<section class="card"><header class="chart-head"><h3>SMART</h3><small>${esc(fmt.num(attrs.length))}</small></header>
+          <div class="table-wrap"><table class="table">
+          <thead><tr>${cols.map(c => `<th>${esc(_(c))}</th>`).join('')}<th aria-hidden="true"></th></tr></thead><tbody>
+          ${attrs.map(a => {
+              const v = Number(a.value), th = Number(a.thresh);
+              const bar = Number.isFinite(v) && v > 0 ? `<span class="vbar"><i class="lvl-${lvl(ATTR_LEVEL[a.status] ?? 'good')}" style="inline-size:${Math.min(100, v / 253 * 100).toFixed(1)}%"></i>${th > 0 ? `<b style="inset-inline-start:${Math.min(100, th / 253 * 100).toFixed(1)}%"></b>` : ''}</span>` : '';
+              return `<tr class="row-${esc(a.status)}"><td>${esc(fmt.num(a.id))}</td>
             <td class="name">${esc((a.name ?? '').replace(/_/g, ' '))}</td><td>${esc(fmt.num(a.value))}</td>
             <td>${esc(fmt.num(a.worst))}</td><td>${esc(fmt.num(a.thresh))}</td><td class="mono">${esc(a.raw ?? '—')}</td>
-            <td><span class="badge badge-${lvl(ATTR_LEVEL[a.status] ?? 'good')}">${esc(_(ATTR_STATUS[a.status] ?? 'OK'))}</span></td></tr>`).join('')}
+            <td><span class="badge badge-${lvl(ATTR_LEVEL[a.status] ?? 'good')}">${esc(_(ATTR_STATUS[a.status] ?? 'OK'))}</span></td><td class="vcell">${bar}</td></tr>`;
+          }).join('')}
           </tbody></table></div></section>`);
     }
     const nv = d.nvme;
@@ -326,7 +530,7 @@ function smartTab(d) {
             [_('Critical temp time'), _('{n} min', {n: fmt.num(nv.critical_comp_time)})],
             ...(nv.temperature_sensors ?? []).map((v, i) => [`${_('Temperature')} ${fmt.num(i + 1)}`, fmt.temp(v, u)]),
         ];
-        out.push(`<section class="panel"><h3>${esc(_('NVMe health log'))}</h3><div class="kv-grid">${rows.map(([k, v, l]) => kv(k, v, l)).join('')}</div></section>`);
+        out.push(`<section class="card"><header class="chart-head"><h3>${esc(_('NVMe health log'))}</h3></header><div class="kv-grid">${rows.map(([k, v, l]) => kv(k, v, l)).join('')}</div></section>`);
     }
     const sc = d.scsi;
     if (sc) {
@@ -341,64 +545,160 @@ function smartTab(d) {
         ];
         if (sc.informational_exception)
             rows.push([_('Status'), sc.informational_exception]);
-        out.push(`<section class="panel"><h3>${esc(_('SAS / SCSI counters'))}</h3><div class="kv-grid">${rows.map(([k, v, l]) => kv(k, v, l)).join('')}</div></section>`);
+        out.push(`<section class="card"><header class="chart-head"><h3>${esc(_('SAS / SCSI counters'))}</h3></header><div class="kv-grid">${rows.map(([k, v, l]) => kv(k, v, l)).join('')}</div></section>`);
     }
     if (!out.length) {
-        out.push(`<section class="panel"><p class="empty">${esc(_('No SMART attributes'))}</p>
+        out.push(`<section class="card"><p class="empty">${esc(_('No SMART attributes'))}</p>
           ${d.smart?.error === 'read_failed' ? `<p class="t-warn">${esc(fmt.issueText({code: 'smart_read_failed', params: {}}))}</p>` : ''}
           ${d.smart?.error_detail ? `<pre class="detail-log">${esc(d.smart.error_detail)}</pre>` : ''}</section>`);
     }
-    return out.join('');
+    return `${diskHead(d)}${smartSummary(d)}${out.join('')}`;
 }
 
-function testsTab(d) {
-    const st = d.self_test ?? {};
-    const canTest = d.smart?.available && !d.smart?.standby;
-    const btn = (label, req, iconName) =>
-        `<button class="btn" data-req='${esc(JSON.stringify({...req, disk: d.key}))}' ${canTest ? '' : 'disabled'}>${icon(iconName)}${esc(label)}</button>`;
-    const lr = d.last_request;
-    const tests = d.self_tests ?? [];
+// ------------------------------------------------------------------ one disk: self-tests
+
+function readTestPanel(d) {
+    if (!d.read_test_supported)
+        return '';
     const rt = d.read_test;
-    const readTest = d.read_test_supported ? `
-      <section class="panel">
-        <h3>${esc(_('Read test'))}</h3>
+    return `<section class="card">
+        <header class="chart-head"><h3>${esc(_('Read test'))}</h3></header>
         <p class="muted">${esc(_('Reads the whole drive and finds unreadable areas. Read only: your files are not changed. Takes a few minutes per 10 GB.'))}</p>
         ${rt?.running ? `<div class="running"><b>${esc(_('Reading… {p}%', {p: fmt.num(rt.progress ?? 0, 1)}))}${rt.errors ? ` — ${esc(_('{n} unreadable areas', {n: fmt.num(rt.errors)}))}` : ''}</b>
           <span class="bar"><i class="fill-${rt.errors ? 'crit' : 'good'}" style="inline-size:${Number(rt.progress) || 0}%"></i></span>
           <span class="muted bidi-auto">${esc(fmt.bytes(rt.done))} / ${esc(fmt.bytes(rt.total))}${rt.avg_mbps ? ` · ${esc(_('{v} MB/s', {v: fmt.num(rt.avg_mbps, 1)}))}` : ''}</span></div>` : ''}
         <div class="btn-row">${rt?.running
-            ? `<button class="btn" data-req='${esc(JSON.stringify({action: 'readtest_abort', disk: d.key}))}'>${icon('stop')}${esc(_('Stop'))}</button>`
-            : `<button class="btn btn-accent" data-req='${esc(JSON.stringify({action: 'readtest', disk: d.key}))}'>${icon('play')}${esc(_('Start read test'))}</button>`}</div>
+            ? `<button class="btn btn-pill" data-req='${esc(JSON.stringify({action: 'readtest_abort', disk: d.key}))}'>${icon('stop')}${esc(_('Stop'))}</button>`
+            : `<button class="btn btn-primary btn-pill" data-req='${esc(JSON.stringify({action: 'readtest', disk: d.key}))}'>${icon('play')}${esc(_('Start read test'))}</button>`}</div>
         ${rt && !rt.running ? `<div class="kv-grid">
             ${kv(_('Last run'), readTestSummary(d)[0], readTestSummary(d)[2])}
             ${kv(_('Average speed'), rt.avg_mbps ? _('{v} MB/s', {v: fmt.num(rt.avg_mbps, 1)}) : null)}
             ${kv(_('Slowest'), rt.min_mbps ? _('{v} MB/s', {v: fmt.num(rt.min_mbps, 1)}) : null)}
             ${kv(_('Last update'), fmt.ago(rt.finished))}</div>` : ''}
-      </section>` : '';
+      </section>`;
+}
+
+function testsView(d) {
     if (d.kind === 'flash')
-        return readTest;
-    return `${readTest}
-      <section class="panel">
-        <h3>${esc(_('Self-tests'))}</h3>
-        <p class="muted">${esc(_('Short test takes about 2 minutes, extended can take hours. The disk stays usable.'))}</p>
-        ${st.running ? `<div class="running"><b>${esc(_('Test in progress'))}${typeof st.remaining === 'number' ? ` — ${esc(_('{p}% remaining', {p: fmt.num(st.remaining)}))}` : ''}</b>
-          <span class="bar"><i class="fill-good" style="inline-size:${typeof st.remaining === 'number' ? 100 - st.remaining : 5}%"></i></span></div>` : ''}
-        <div class="btn-row">${st.running ? btn(_('Abort test'), {action: 'abort'}, 'stop')
-            : btn(_('Run short test'), {action: 'selftest', type: 'short'}, 'play') + btn(_('Run extended test'), {action: 'selftest', type: 'long'}, 'play')}</div>
-        ${lr ? `<p class="${lr.ok ? 'muted' : 't-warn'}">${esc(_('Last request: {r}', {r: `${lr.action}${lr.type ? ` (${lr.type})` : ''} — ${lr.ok ? _('accepted') : _('rejected')} · ${fmt.ago(lr.at)}`}))}</p>` : ''}
+        return `${diskHead(d)}${readTestPanel(d) || `<section class="card"><p class="empty">${esc(_('No self-tests recorded'))}</p></section>`}`;
+    const st = d.self_test ?? {};
+    const canTest = d.smart?.available && !d.smart?.standby && !st.running;
+    const lr = d.last_request;
+    const tests = d.self_tests ?? [];
+    const choice = (title, type, iconName) => `<button class="card test-choice" ${canTest ? '' : 'disabled'}
+        data-req='${esc(JSON.stringify({action: 'selftest', type, disk: d.key}))}'>
+        <span class="tc-icon">${icon(iconName)}</span><b>${esc(title)}</b><span class="tc-go">${icon('play')}</span></button>`;
+    const done = typeof st.remaining === 'number' ? 100 - st.remaining : 5;
+    return `${diskHead(d)}
+      <section class="tests-top">
+        ${choice(_('Run short test'), 'short', 'lh-clock-symbolic')}
+        ${choice(_('Run extended test'), 'long', 'lh-heart-symbolic')}
       </section>
-      <section class="panel">${tests.length ? `<div class="table-wrap"><table class="table">
+      <p class="muted pad">${esc(_('Short test takes about 2 minutes, extended can take hours. The disk stays usable.'))}</p>
+      ${st.running ? `<section class="card hero-card running-card">
+          <div class="run-top"><span><b>${esc(_('Test in progress'))}</b>${typeof st.remaining === 'number' ? `<small>${esc(_('{p}% remaining', {p: fmt.num(st.remaining)}))}</small>` : ''}</span>
+            <b class="hero-num">${esc(pct(done))}</b>
+            <button class="btn btn-pill btn-ghost" data-req='${esc(JSON.stringify({action: 'abort', disk: d.key}))}'>${icon('stop')}${esc(_('Abort test'))}</button></div>
+          <div class="dots" aria-hidden="true">${Array.from({length: 40}, (_x, i) => `<i class="${i < Math.round(done / 2.5) ? 'on' : ''}"></i>`).join('')}</div>
+        </section>` : ''}
+      ${lr ? `<p class="pad ${lr.ok ? 'muted' : 't-warn'}">${esc(_('Last request: {r}', {r: `${lr.action}${lr.type ? ` (${lr.type})` : ''} — ${lr.ok ? _('accepted') : _('rejected')} · ${fmt.ago(lr.at)}`}))}</p>` : ''}
+      ${readTestPanel(d)}
+      <section class="card"><header class="chart-head"><h3>${esc(_('Self-tests'))}</h3></header>${tests.length ? `<div class="table-wrap"><table class="table">
           <thead><tr><th>${esc(_('Type'))}</th><th>${esc(_('Result'))}</th><th>${esc(_('At hour'))}</th></tr></thead><tbody>
           ${tests.map(t => `<tr><td>${esc(t.type ?? '—')}</td>
-            <td class="t-${t.passed === true ? 'good' : t.passed === false ? 'crit' : 'unknown'}">${esc(t.status ?? '—')}</td>
+            <td><span class="badge badge-${t.passed === true ? 'good' : t.passed === false ? 'crit' : 'unknown'}">${esc(t.status ?? '—')}</span></td>
             <td>${esc(fmt.num(t.hours))}</td></tr>`).join('')}</tbody></table></div>`
         : `<p class="empty">${esc(_('No self-tests recorded'))}</p>`}</section>`;
+}
+
+// ------------------------------------------------------------------ one disk: information
+
+function infoView(d) {
+    const groups = featureGroups(d);
+    const sections = specSections(d, unit());
+    const ps = powerStates(d);
+    const all = groups.flatMap(([, items]) => items);
+    const yes = all.filter(f => f.supported).length;
+    const show = f => featFilter === 'all' || (featFilter === 'yes') === f.supported;
+    const panel = sec => `<section class="card spec"><header class="chart-head"><h3>${esc(sec.title)}</h3></header>
+        ${sec.rows.map(([k, v]) => kv(k, String(v))).join('')}</section>`;
+    const summary = sections.find(x => x.id === 'summary');
+    const link = sections.find(x => x.id === 'link');
+    const vols = (d.volumes ?? []).filter(v => v.letter);
+    const passRows = [...(summary?.rows ?? []), ...(link?.rows ?? [])].slice(0, 12);
+    const passport = `<section class="card passport">
+        <div class="pp-head"><span class="cap">${esc(_('Summary'))}</span><span class="badge badge-ink">${esc(fmt.kindLabel(d))}</span></div>
+        <b class="pp-model"><bdi>${esc(d.model || d.name)}</bdi></b>
+        <div class="pp-grid">${passRows.map(([k, v]) => `<span><small>${esc(k)}</small><b><bdi>${esc(String(v))}</bdi></b></span>`).join('')}</div>
+      </section>`;
+    const filterBtn = (id, label, n) => `<button class="${featFilter === id ? 'on' : ''}" aria-pressed="${featFilter === id}" data-ffilter="${id}">${esc(label)} <b>${esc(fmt.num(n))}</b></button>`;
+    const featHtml = all.length ? `
+      <section class="card">
+        <header class="chart-head"><h3>${esc(_('Features'))}</h3>
+          <div class="filters small">${filterBtn('all', _('All'), all.length)}${filterBtn('yes', _('Supported'), yes)}${filterBtn('no', _('Not supported'), all.length - yes)}</div></header>
+        ${groups.map(([title, items]) => {
+            const rows = items.filter(show);
+            return rows.length ? `<div class="feat-group">${groups.length > 1 ? `<h4>${esc(title)}</h4>` : ''}<div class="feat-list">${rows.map(f => `
+              <div class="frow ${f.supported ? 'on' : 'off'}" title="${esc(f.supported ? _('Supported') : _('Not supported'))}">
+                <span class="fi">${icon(f.supported ? 'check' : 'close')}</span>
+                <span class="fname"><b>${esc(f.label)}</b>${f.desc ? `<small>${esc(f.desc)}</small>` : ''}</span>
+                ${f.supported && f.detail ? `<span class="fstate">${esc(f.detail)}</span>` : ''}
+              </div>`).join('')}</div></div>` : '';
+        }).join('')}
+      </section>` : `<section class="card"><p class="empty">${esc(_('This disk did not report its features.'))}</p></section>`;
+    const maxW = Math.max(...ps.map(p => p.watts ?? 0), 0.001);
+    const lat = us => (!us ? '—' : us >= 1000 ? _('{v} ms', {v: fmt.num(us / 1000, 1)}) : _('{v} µs', {v: fmt.num(us)}));
+    const psHtml = ps.length ? `
+      <section class="card"><header class="chart-head"><h3>${esc(_('Power states'))}</h3><small>${esc(_('{n} power states', {n: ps.length}))}</small></header>
+        <div class="ps-list">${ps.map(p => `<div class="ps-row">
+            <b dir="ltr">PS${esc(p.id)}</b>
+            <span class="ps-bar"><i class="${p.idle ? 'idle' : ''}" style="inline-size:${p.watts === null ? 0 : Math.max(3, p.watts / maxW * 100).toFixed(1)}%"></i></span>
+            <b>${p.watts === null ? '—' : esc(_('{v} W', {v: fmt.num(p.watts, 2)}))}</b>
+            <span class="badge ${p.idle ? '' : 'badge-good'}">${esc(p.idle ? _('Sleep') : _('Active'))}</span>
+            <small>${esc(_('Entry latency'))} ${esc(lat(p.entry))}</small><small>${esc(_('Exit latency'))} ${esc(lat(p.exit))}</small>
+          </div>`).join('')}</div></section>` : '';
+    const volPanel = vols.length ? `<section class="card spec"><header class="chart-head"><h3>${esc(_('Logical drives'))}</h3></header>
+        ${vols.map(v => kv(`⁦${v.letter}⁩`, [v.label, v.fs, fmt.bytes(v.size)].filter(Boolean).join(' · '))).join('')}</section>` : '';
+    const rest = sections.filter(x => !['summary', 'link'].includes(x.id)).map(panel).join('');
+    return `${diskHead(d)}<div class="info-top">${passport}${featHtml}</div>${psHtml}<div class="spec-grid">${link && link.rows.length > 6 ? panel(link) : ''}${volPanel}${rest}</div>`;
+}
+
+// ------------------------------------------------------------------ view switch
+
+function renderView() {
+    const el = $('#view');
+    const d = disks().find(x => x.key === selected);
+    if (view !== 'dashboard' && !d)
+        view = 'dashboard';
+    const html = view === 'dashboard' ? dashboardView()
+        : view === 'smart' ? smartView(d)
+            : view === 'tests' ? testsView(d)
+                : view === 'info' ? infoView(d) : diskView(d);
+    const scroll = el.dataset.v === `${view}:${selected}` ? el.scrollTop : 0;
+    const swLeft = el.querySelector('.switcher')?.scrollLeft ?? 0;
+    el.innerHTML = `<div class="view-in view-${view}">${html}</div>`;
+    el.dataset.v = `${view}:${selected}`;
+    el.scrollTop = scroll;
+    // keep the disk switcher where it was and bring the selected disk into sight
+    const sw = el.querySelector('.switcher'), on = sw?.querySelector('.sw.on');
+    if (sw && on) {
+        sw.scrollLeft = swLeft;
+        const r = on.getBoundingClientRect(), s = sw.getBoundingClientRect();
+        if (r.left < s.left || r.right > s.right)
+            sw.scrollLeft += r.left - s.left - (s.width - r.width) / 2;
+    }
+    renderNav();
+}
+
+function openDisk(key, v = 'disk') {
+    selected = key;
+    view = v;
+    renderView();
 }
 
 // ------------------------------------------------------------------ settings dialog
 
 let settingsPage = 'general';
-const pct = (v, digits = 0) => `${fmt.num(v, digits)}${getLanguage() === 'fa' ? '٪' : '%'}`;
 
 /** Rows that only make sense when another switch is on: [row key, required key]. */
 const DEPENDS = [['tray-mode', 'tray-enabled'], ['float-opacity', 'float-enabled'], ['float-locked', 'float-enabled']];
@@ -415,17 +715,22 @@ function renderSettings() {
     const os = platform.os;
     const sel = (key, options) => `<span class="select"><select data-key="${key}">${options.map(([v, t]) =>
         `<option value="${esc(v)}" ${String(s[key]) === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></span>`;
-    const seg = (key, options) => `<div class="seg" role="radiogroup">${options.map(([v, t]) =>
-        `<label><input type="radio" name="${key}" value="${esc(v)}" data-key="${key}" ${String(s[key]) === v ? 'checked' : ''}><span>${esc(t)}</span></label>`).join('')}</div>`;
+    const seg = (key, options, fallback = '') => `<div class="seg" role="radiogroup">${options.map(([v, t]) =>
+        `<label><input type="radio" name="${key}" value="${esc(v)}" data-key="${key}" ${String(s[key] ?? fallback) === v ? 'checked' : ''}><span>${esc(t)}</span></label>`).join('')}</div>`;
     const sw = key => `<label class="switch"><input type="checkbox" data-key="${key}" ${s[key] ? 'checked' : ''}><i></i></label>`;
     const row = (key, title, control, sub = '') => `<div class="set-row" data-row="${key}"><div><b>${esc(title)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div>${control}</div>`;
     const group = (title, rows) => `<div class="set-group">${title ? `<h4>${esc(title)}</h4>` : ''}<div class="set-card">${rows}</div></div>`;
     const num = key => `<span class="num-in"><input type="number" min="20" max="100" data-key="${key}" value="${esc(s[key])}"><i>°C</i></span>`;
     const opacity = Number(s['float-opacity'] ?? 94);
     const aliases = s['disk-aliases'] ?? {};
+    const theme = s.theme || 'auto';
+    const themeCard = (v, t) => `<label class="theme-pick ${theme === v ? 'on' : ''}"><input type="radio" name="theme" value="${v}" data-key="theme" ${theme === v ? 'checked' : ''}>
+        <span class="tp-shot tp-${v}" aria-hidden="true"><i></i><i></i><i></i></span><span class="tp-name">${esc(t)}</span></label>`;
 
     const pages = [
         ['general', 'settings', _('General'), `
+          <div class="set-group"><h4>${esc(_('Theme'))}</h4><div class="theme-row" role="radiogroup" aria-label="${esc(_('Theme'))}">
+            ${themeCard('light', _('Light'))}${themeCard('dark', _('Dark'))}${themeCard('auto', _('Automatic'))}</div></div>
           ${group('', `
             ${row('language', _('Language'), sel('language', languageChoices(_('Automatic'))))}
             ${row('temp-unit', _('Temperature unit'), seg('temp-unit', [['C', '°C'], ['F', '°F']]))}
@@ -457,7 +762,7 @@ function renderSettings() {
         ['updates', 'download', _('Updates'), updatesPage(group, row, sw)],
         ['about', 'info', _('About'), `
           <div class="set-card about-box">
-            <span class="brand-mark">${icon('hdd')}</span>
+            <span class="brand-mark big">${brandGlyph()}</span>
             <h4>${esc(ABOUT.name)}</h4>
             <p>${esc(_('Version'))} <span class="mono">${esc(platform.version ?? '')}</span> · ${esc(platform.os ?? '')}</p>
             <p class="about-desc">${esc(_(ABOUT_DESCRIPTION))}</p>
@@ -480,7 +785,7 @@ function renderSettings() {
         ${pages.map(([id, ico, t]) => `<button type="button" data-page="${id}" class="${id === settingsPage ? 'on' : ''}">${icon(ico)}<span>${esc(t)}</span></button>`).join('')}
       </nav>
       <div class="set-main">
-        <header class="set-head"><h3>${esc(title)}</h3><button class="icon-btn" value="close" title="${esc(_('Close'))}">${icon('close')}</button></header>
+        <header class="set-head"><h3>${esc(title)}</h3><button class="icon-btn" value="close" title="${esc(_('Close'))}" aria-label="${esc(_('Close'))}">${icon('close')}</button></header>
         <div class="set-pages">${pages.map(([id, , , body]) => `<section class="set-page" data-page-body="${id}" ${id === settingsPage ? '' : 'hidden'}>${body}</section>`).join('')}</div>
       </div></form>`;
 
@@ -501,6 +806,12 @@ function renderSettings() {
             const v = el.type === 'checkbox' ? el.checked : el.type === 'number' || el.type === 'range' ? Number(el.value) : el.value;
             settings.o[k] = v;
             syncSettingsDeps(dlg);
+            if (k === 'theme') {
+                applyTheme();
+                renderNav();
+                for (const p of dlg.querySelectorAll('.theme-pick'))
+                    p.classList.toggle('on', p.querySelector('input').checked);
+            }
             saveSettings({[k]: v});
         });
     }
@@ -533,12 +844,21 @@ function renderSettings() {
     syncSettingsDeps(dlg);
 }
 
-function openUpdates() {
-    settingsPage = 'updates';
+function openSettings(page = null) {
+    if (page)
+        settingsPage = page;
     renderSettings();
     const dlg = $('#settings-dlg');
     if (!dlg.open)
         dlg.showModal();
+}
+
+const openUpdates = () => openSettings('updates');
+
+/** App mark (same drawing as the app icon); colors come from CSS. */
+function brandGlyph() {
+    return `<svg viewBox="0 0 256 256" aria-hidden="true"><rect class="bg-body" x="40" y="70" width="176" height="116" rx="26"/>
+      <polyline class="bg-pulse" points="62,122 96,122 112,92 134,152 152,104 166,122 194,122"/><circle class="bg-led" cx="188" cy="160" r="11"/></svg>`;
 }
 
 // ------------------------------------------------------------------ window frame (custom title bar)
@@ -546,7 +866,7 @@ function openUpdates() {
 function bindWindowFrame() {
     const win = currentWindow();
     const bar = $('.topbar');
-    const NO_DRAG = 'button, input, select, a, .win-ctl';
+    const NO_DRAG = 'button, input, select, a, .win-ctl, .nav';
     bar.addEventListener('mousedown', e => {
         if (e.button !== 0 || e.target.closest(NO_DRAG))
             return;
@@ -575,10 +895,10 @@ function renderAll() {
     const list = disks();
     if (!list.some(d => d.key === selected))
         selected = (list.find(d => d.key === settings.get_string('default-disk')) ?? list[0])?.key ?? null;
+    $('#brand-mark').innerHTML = brandGlyph();
     renderStatus();
     renderBanner();
-    renderList();
-    renderDetail();
+    renderView();
 }
 
 async function refreshState() {
@@ -590,36 +910,54 @@ async function refreshState() {
     renderAll();
 }
 
+async function testAll() {
+    const list = shownDisks().filter(d => d.smart?.available && !d.smart?.standby && !d.self_test?.running);
+    let err = null;
+    for (const d of list)
+        err = (await sendRequest({action: 'selftest', type: 'short', disk: d.key})) ?? err;
+    toast(err ?? _('Request sent'), err ? 'warn' : 'good');
+}
+
 function bind() {
-    $('#disk-list').addEventListener('click', e => {
-        const star = e.target.closest('[data-star]');
-        if (star) {
-            e.stopPropagation();
-            saveSettings({'default-disk': star.dataset.star, 'float-enabled': true});
-            return;
-        }
-        const card = e.target.closest('.card');
-        if (card) {
-            selected = card.dataset.key;
-            renderList();
-            renderDetail();
+    $('#nav').addEventListener('click', e => {
+        const b = e.target.closest('[data-view]');
+        if (b && !b.disabled) {
+            view = b.dataset.view;
+            renderView();
         }
     });
-    $('#detail').addEventListener('click', async e => {
-        const ff = e.target.closest('[data-ffilter]');
+    $('#view').addEventListener('click', async e => {
+        const t = e.target;
+        const open = t.closest('[data-open]');
+        if (open)
+            return openDisk(open.dataset.open);
+        const sw = t.closest('[data-disk]');
+        if (sw) {
+            selected = sw.dataset.disk;
+            return renderView();
+        }
+        const df = t.closest('[data-dfilter]');
+        if (df) {
+            dashFilter = df.dataset.dfilter;
+            return renderView();
+        }
+        const ff = t.closest('[data-ffilter]');
         if (ff) {
             featFilter = ff.dataset.ffilter;
-            renderDetail();
-            return;
+            return renderView();
         }
-        const t = e.target.closest('[data-tab]');
-        if (t) {
-            tab = t.dataset.tab;
-            renderDetail();
-            return;
+        const star = t.closest('[data-star]');
+        if (star) {
+            saveSettings({'default-disk': star.dataset.star, 'float-enabled': true});
+            settings.o['default-disk'] = star.dataset.star;
+            return renderView();
         }
-        const r = e.target.closest('[data-req]');
-        if (r) {
+        if (t.closest('[data-rename]'))
+            return openSettings('disks');
+        if (t.closest('[data-testall]'))
+            return testAll();
+        const r = t.closest('[data-req]');
+        if (r && !r.disabled) {
             const err = await sendRequest(JSON.parse(r.dataset.req));
             toast(err ?? _('Request sent'), err ? 'warn' : 'good');
         }
@@ -629,15 +967,20 @@ function bind() {
         toast(err ?? _('Refreshing…'), err ? 'warn' : 'info');
         refreshState();
     });
-    $('#btn-settings').addEventListener('click', () => {
-        renderSettings();
-        $('#settings-dlg').showModal();
+    $('#btn-theme').addEventListener('click', () => {
+        const next = effectiveDark() ? 'light' : 'dark';
+        settings.o.theme = next;
+        applyTheme();
+        renderNav();
+        saveSettings({theme: next});
     });
+    $('#btn-settings').addEventListener('click', () => openSettings());
     // click on the dimmed backdrop closes the dialog
     $('#settings-dlg').addEventListener('mousedown', e => {
         if (e.target === e.currentTarget)
             e.currentTarget.close();
     });
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', renderNav);
     window.addEventListener('keydown', e => {
         if (e.key === 'F5' || (e.key === 'r' && (e.ctrlKey || e.metaKey))) {
             e.preventDefault();
@@ -650,11 +993,17 @@ async function init() {
     settings = await loadSettings();
     platform = await invoke('platform_info');
     document.documentElement.dataset.os = platform.os;
+    applyTheme();
     applyLanguage(settings);
     bindWindowFrame();
     const m = location.hash.match(/disk=([^&]+)/);
-    if (m)
+    if (m) {
         selected = decodeURIComponent(m[1]);
+        view = 'disk';
+    }
+    const v = location.hash.match(/view=([a-z]+)/);
+    if (v && VIEWS.includes(v[1]))
+        view = v[1];
     bind();
     initUpdates({settings, platform, openUpdates});
     await refreshState();
@@ -662,6 +1011,7 @@ async function init() {
     listen('settings-changed', e => {
         const langBefore = getLanguage();
         settings.o = e.payload;
+        applyTheme();
         applyLanguage(settings);
         renderAll();
         refreshUpdates();
@@ -673,7 +1023,7 @@ async function init() {
     });
     listen('select-disk', e => {
         selected = e.payload;
-        tab = 'overview';
+        view = 'disk';
         renderAll();
     });
     setInterval(renderStatus, 5000);

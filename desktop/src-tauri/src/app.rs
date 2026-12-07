@@ -51,6 +51,8 @@ fn default_settings() -> Value {
         // Windows: health label + badge on the drives in File Explorer ("This PC")
         "explorer-health": cfg!(windows),
         "autostart": false,
+        // main window colors: "auto" follows the system, or "light" / "dark"
+        "theme": "auto",
         // updates.json is checked at start and every 6 hours (js/updates.js)
         "update-check": true,
         "update-dismissed": "",

@@ -618,4 +618,10 @@ export default {
     'Installing… the app will restart.': 'इंस्टॉल हो रहा है… ऐप फिर से शुरू होगा।',
     'Update failed: {e}': 'अपडेट विफल: {e}',
     'This installation cannot update itself. Download the new version from the release page.': 'यह इंस्टॉलेशन खुद को अपडेट नहीं कर सकता। नया संस्करण रिलीज़ पेज से डाउनलोड करें।',
+    // main window redesign: dashboard, theme
+    'Dashboard': 'डैशबोर्ड',
+    'Disk': 'डिस्क',
+    'Theme': 'थीम',
+    'Light': 'हल्का',
+    'Dark': 'गहरा',
 };

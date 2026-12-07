@@ -618,4 +618,10 @@ export default {
     'Installing… the app will restart.': '正在安装… 应用将重新启动。',
     'Update failed: {e}': '更新失败：{e}',
     'This installation cannot update itself. Download the new version from the release page.': '此安装无法自动更新。请从发布页面下载新版本。',
+    // main window redesign: dashboard, theme
+    'Dashboard': '仪表盘',
+    'Disk': '磁盘',
+    'Theme': '主题',
+    'Light': '浅色',
+    'Dark': '深色',
 };

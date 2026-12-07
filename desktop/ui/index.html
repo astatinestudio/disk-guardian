@@ -9,11 +9,21 @@
 <body class="app">
   <header class="topbar">
     <div class="brand">
-      <span class="brand-mark"><span class="ico" style="--i:url(/icons/hdd.svg)"></span></span>
+      <span class="brand-mark" id="brand-mark"></span>
       <div><h1 data-i18n="Disk Guardian">Disk Guardian</h1><p id="status-line"></p></div>
     </div>
-    <button id="btn-refresh" class="icon-btn" data-i18n-title="Refresh now"><span class="ico" style="--i:url(/icons/refresh.svg)"></span></button>
-    <button id="btn-settings" class="icon-btn" data-i18n-title="Settings"><span class="ico" style="--i:url(/icons/settings.svg)"></span></button>
+    <nav id="nav" class="nav" aria-label="Disk Guardian">
+      <button data-view="dashboard"><span class="ico" style="--i:url(/icons/dashboard.svg)" aria-hidden="true"></span><span data-i18n="Dashboard">Dashboard</span></button>
+      <button data-view="disk"><span data-i18n="Disk">Disk</span></button>
+      <button data-view="smart"><span data-i18n="SMART">SMART</span></button>
+      <button data-view="tests"><span data-i18n="Self-tests">Self-tests</span></button>
+      <button data-view="info"><span data-i18n="Information">Information</span></button>
+    </nav>
+    <div class="top-actions">
+      <button id="btn-refresh" class="round-btn" data-i18n-title="Refresh now"><span class="ico" style="--i:url(/icons/refresh.svg)"></span></button>
+      <button id="btn-theme" class="round-btn"><span class="ico" style="--i:url(/icons/dark-mode.svg)"></span></button>
+      <button id="btn-settings" class="round-btn" data-i18n-title="Settings"><span class="ico" style="--i:url(/icons/settings.svg)"></span></button>
+    </div>
     <div class="win-ctl">
       <button id="win-min" data-i18n-title="Minimize"><span class="ico" style="--i:url(/icons/win-min.svg)"></span></button>
       <button id="win-max" data-i18n-title="Maximize"><span class="ico" style="--i:url(/icons/win-max.svg)"></span></button>
@@ -22,10 +32,7 @@
   </header>
   <div id="banner" class="banner" hidden></div>
   <div id="notices" class="notices" hidden></div>
-  <main class="layout">
-    <aside id="disk-list" class="disk-list"></aside>
-    <section id="detail" class="detail"></section>
-  </main>
+  <main id="view" class="view"></main>
   <dialog id="settings-dlg"></dialog>
   <script type="module" src="js/main.js"></script>
 </body>

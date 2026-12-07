@@ -618,4 +618,10 @@ export default {
     'Installing… the app will restart.': '설치 중… 앱이 다시 시작됩니다.',
     'Update failed: {e}': '업데이트 실패: {e}',
     'This installation cannot update itself. Download the new version from the release page.': '이 설치본은 스스로 업데이트할 수 없습니다. 릴리스 페이지에서 새 버전을 다운로드하세요.',
+    // main window redesign: dashboard, theme
+    'Dashboard': '대시보드',
+    'Disk': '디스크',
+    'Theme': '테마',
+    'Light': '라이트',
+    'Dark': '다크',
 };

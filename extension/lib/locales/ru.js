@@ -619,4 +619,10 @@ export default {
     'Installing… the app will restart.': 'Установка… приложение перезапустится.',
     'Update failed: {e}': 'Не удалось обновить: {e}',
     'This installation cannot update itself. Download the new version from the release page.': 'Эта установка не может обновиться сама. Скачайте новую версию со страницы выпуска.',
+    // main window redesign: dashboard, theme
+    'Dashboard': 'Сводка',
+    'Disk': 'Диск',
+    'Theme': 'Тема',
+    'Light': 'Светлая',
+    'Dark': 'Тёмная',
 };

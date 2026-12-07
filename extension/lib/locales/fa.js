@@ -619,4 +619,10 @@ export default {
     'Installing… the app will restart.': 'در حال نصب… برنامه دوباره باز می‌شود.',
     'Update failed: {e}': 'به‌روزرسانی ناموفق بود: {e}',
     'This installation cannot update itself. Download the new version from the release page.': 'این نصب نمی‌تواند خودش را به‌روز کند. نسخه‌ی جدید را از صفحه‌ی انتشار دانلود کنید.',
+    // main window redesign: dashboard, theme
+    'Dashboard': 'داشبورد',
+    'Disk': 'دیسک',
+    'Theme': 'تم',
+    'Light': 'روشن',
+    'Dark': 'تیره',
 };

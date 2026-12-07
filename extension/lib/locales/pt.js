@@ -618,4 +618,10 @@ export default {
     'Installing… the app will restart.': 'Instalando… o app será reiniciado.',
     'Update failed: {e}': 'Falha na atualização: {e}',
     'This installation cannot update itself. Download the new version from the release page.': 'Esta instalação não consegue se atualizar sozinha. Baixe a nova versão na página de lançamento.',
+    // main window redesign: dashboard, theme
+    'Dashboard': 'Painel',
+    'Disk': 'Disco',
+    'Theme': 'Tema',
+    'Light': 'Claro',
+    'Dark': 'Escuro',
 };

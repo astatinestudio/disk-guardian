@@ -618,4 +618,10 @@ export default {
     'Installing… the app will restart.': 'Kuruluyor… uygulama yeniden başlatılacak.',
     'Update failed: {e}': 'Güncelleme başarısız: {e}',
     'This installation cannot update itself. Download the new version from the release page.': 'Bu kurulum kendini güncelleyemez. Yeni sürümü sürüm sayfasından indirin.',
+    // main window redesign: dashboard, theme
+    'Dashboard': 'Pano',
+    'Disk': 'Disk',
+    'Theme': 'Tema',
+    'Light': 'Açık',
+    'Dark': 'Koyu',
 };

@@ -618,4 +618,10 @@ export default {
     'Installing… the app will restart.': 'インストール中… アプリは再起動します。',
     'Update failed: {e}': 'アップデートに失敗しました: {e}',
     'This installation cannot update itself. Download the new version from the release page.': 'このインストールは自動で更新できません。リリースページから新しいバージョンをダウンロードしてください。',
+    // main window redesign: dashboard, theme
+    'Dashboard': 'ダッシュボード',
+    'Disk': 'ディスク',
+    'Theme': 'テーマ',
+    'Light': 'ライト',
+    'Dark': 'ダーク',
 };
