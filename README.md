@@ -235,6 +235,13 @@ The GNOME panel extension needs GNOME 45 or newer; other desktops use the tray i
 
 ## Changelog
 
+### 1.5.3
+
+- **Health from SMART only**: the health score now comes only from the disk's own SMART data, like dedicated disk tools.
+- **Other problems, listed apart**: CRC errors from the cable, the Windows error log, a file system that needs repair and
+  high temperature are shown under "Other problems" and no longer lower the score.
+- CRC errors on USB disks now point at the USB cable and port instead of a SATA cable.
+
 ### 1.5.2
 
 - **Performance page**: real-time read / write speed and disk activity with two live charts, plus total and average

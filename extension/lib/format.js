@@ -168,6 +168,7 @@ const ISSUE_TEXT = {
     spin_retry: '{count} spin-up retries',
     end_to_end: '{count} end-to-end errors',
     crc_errors: '{count} CRC errors — check the SATA cable',
+    crc_errors_usb: '{count} CRC errors — check the USB cable and port',
     error_log: '{count} entries in the error log',
     nvme_critical_warning: 'NVMe critical warning flag is set ({value})',
     spare_low: 'Spare capacity is low ({value}%)',

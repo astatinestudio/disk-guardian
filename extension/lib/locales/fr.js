@@ -730,4 +730,10 @@ export default {
     // floating widget: several disks
     'Disks in the widget': 'Disques dans le widget',
     'Pick one disk or several. With none picked, the widget shows the default disk.': 'Choisissez un ou plusieurs disques. Sans sélection, le widget affiche le disque par défaut.',
+    // health from SMART only
+    '{count} CRC errors — check the USB cable and port': '{count} erreurs CRC — vérifiez le câble et le port USB',
+    'The disk itself reports no problems': 'Le disque lui-même ne signale aucun problème',
+    'Other problems': 'Autres problèmes',
+    'Cable, system log, temperature or file system. They do not lower the health score.': 'Câble, journal système, température ou système de fichiers. Ils ne baissent pas le score de santé.',
+    'They do not lower the health score.': 'Ils ne baissent pas le score de santé.',
 };

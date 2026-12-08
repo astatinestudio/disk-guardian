@@ -730,4 +730,10 @@ export default {
     // floating widget: several disks
     'Disks in the widget': 'ウィジェットのディスク',
     'Pick one disk or several. With none picked, the widget shows the default disk.': '1 台または複数のディスクを選びます。選ばない場合は既定のディスクを表示します。',
+    // health from SMART only
+    '{count} CRC errors — check the USB cable and port': 'CRC エラー {count} 件 — USB ケーブルとポートを確認してください',
+    'The disk itself reports no problems': 'ディスク自体は問題を報告していません',
+    'Other problems': 'その他の問題',
+    'Cable, system log, temperature or file system. They do not lower the health score.': 'ケーブル、システムログ、温度、ファイルシステム。健康スコアは下がりません。',
+    'They do not lower the health score.': '健康スコアは下がりません。',
 };

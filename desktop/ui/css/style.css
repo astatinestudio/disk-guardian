@@ -1260,3 +1260,7 @@ html.tb-light .tb:hover { background: rgba(0, 0, 0, 0.06); }
 .wm-list.compact .wm-row { padding: 6px 10px; gap: 4px; border-radius: 12px; }
 .wm-list.compact .wm-top .wx-icon { inline-size: 24px; block-size: 24px; border-radius: 8px; }
 .wm-list.compact .wm-live { flex-direction: row; gap: 14px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+
+/* health card: problems that are not counted in the health score */
+.issues-other { display: flex; flex-direction: column; gap: 4px; margin-block-start: 14px; padding-block-start: 12px; border-block-start: 1px dashed var(--line, rgba(127, 127, 127, 0.25)); }
+.issues-other > small { color: var(--muted); font-size: 12px; margin-block-end: 6px; }

@@ -730,4 +730,10 @@ export default {
     // floating widget: several disks
     'Disks in the widget': 'Widget\'taki diskler',
     'Pick one disk or several. With none picked, the widget shows the default disk.': 'Bir veya birkaç disk seçin. Hiçbiri seçilmezse widget varsayılan diski gösterir.',
+    // health from SMART only
+    '{count} CRC errors — check the USB cable and port': '{count} CRC hatası — USB kablosunu ve bağlantı noktasını kontrol edin',
+    'The disk itself reports no problems': 'Diskin kendisi sorun bildirmiyor',
+    'Other problems': 'Diğer sorunlar',
+    'Cable, system log, temperature or file system. They do not lower the health score.': 'Kablo, sistem günlüğü, sıcaklık veya dosya sistemi. Sağlık puanını düşürmez.',
+    'They do not lower the health score.': 'Sağlık puanını düşürmez.',
 };

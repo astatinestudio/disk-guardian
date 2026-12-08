@@ -731,4 +731,10 @@ export default {
     // floating widget: several disks
     'Disks in the widget': 'الأقراص في الأداة',
     'Pick one disk or several. With none picked, the widget shows the default disk.': 'اختر قرصًا واحدًا أو أكثر. إذا لم تختر شيئًا، تعرض الأداة القرص الافتراضي.',
+    // health from SMART only
+    '{count} CRC errors — check the USB cable and port': '{count} أخطاء CRC — افحص كابل USB والمنفذ',
+    'The disk itself reports no problems': 'القرص نفسه لا يبلّغ عن أي مشكلة',
+    'Other problems': 'مشكلات أخرى',
+    'Cable, system log, temperature or file system. They do not lower the health score.': 'الكابل أو سجل النظام أو الحرارة أو نظام الملفات. لا تُنقص من درجة الصحة.',
+    'They do not lower the health score.': 'لا تُنقص من درجة الصحة.',
 };

@@ -90,13 +90,34 @@ test('USB flash drive: no SMART, health from Windows checks + read test', () => 
     assert.equal(clean.health.issues.length, 0);
 });
 
-test('SMART disk on Windows also gets the Windows log errors', () => {
+test('SMART disk on Windows: the Windows log is listed apart and does not lower the score', () => {
     const raw = JSON.parse(readFileSync(path.join(fixtures, 'nvme.json'), 'utf8'));
-    const d = normalizeDisk({name: '/dev/sdb', path: '/dev/sdb', key: 'k', smart: {}, smart_updated: 1, temperature: {}, raw,
-        windows: {number: 1, bus_type: 'NVMe', health: 'Healthy', events: {bad_blocks: 2}, volumes: []}});
+    const base = {name: '/dev/sdb', path: '/dev/sdb', key: 'k', smart: {}, smart_updated: 1, temperature: {}, raw};
+    const plain = normalizeDisk({...base, windows: {number: 1, bus_type: 'NVMe', health: 'Healthy', events: {}, volumes: []}});
+    const d = normalizeDisk({...base, windows: {number: 1, bus_type: 'NVMe', health: 'Healthy',
+        events: {bad_blocks: 2, retried: 590}, volumes: [{letter: 'D:', health: 'Unhealthy'}]}});
     assert.equal(d.kind, 'nvme');
-    assert.equal(d.health.level, 'critical');
-    assert.ok(d.health.issues.some(i => i.code === 'disk_bad_blocks'));
+    assert.equal(d.health.score, plain.health.score);
+    assert.equal(d.health.level, plain.health.level);
+    for (const code of ['disk_bad_blocks', 'disk_io_errors', 'fs_repair'])
+        assert.equal(d.health.issues.find(i => i.code === code)?.scope, 'other', code);
+    // health issues come first
+    const firstOther = d.health.issues.findIndex(i => i.scope === 'other');
+    assert.ok(d.health.issues.slice(firstOther).every(i => i.scope === 'other'));
+    // Windows itself flagging the disk (from its SMART) still counts
+    const bad = normalizeDisk({...base, windows: {number: 1, bus_type: 'NVMe', health: 'Unhealthy', events: {}, volumes: []}});
+    assert.equal(bad.health.level, 'critical');
+});
+
+test('USB hard disk: CRC errors point at the USB cable and do not lower the score', () => {
+    const raw = JSON.parse(readFileSync(path.join(fixtures, 'ata_ssd.json'), 'utf8'));
+    const d = normalizeDisk({name: '/dev/sdb', path: '/dev/sdb', key: 'k', dev_type: 'sat', smart: {}, smart_updated: 1, temperature: {}, raw,
+        windows: {number: 1, bus_type: 'USB', health: 'Healthy', events: {}, volumes: []}});
+    const crc = d.health.issues.find(i => i.code.startsWith('crc_errors'));
+    assert.equal(crc?.code, 'crc_errors_usb');
+    assert.equal(crc.scope, 'other');
+    assert.equal(d.health.score, 90); // same as without the CRC errors (ata_ssd.expected.json)
+    assert.ok(!d.health.issues.some(i => i.scope !== 'other' && i.code.startsWith('crc')));
 });
 
 test('Linux disk: lsblk info, partitions and btrfs errors', () => {

@@ -209,7 +209,13 @@ export class DetailsDialog {
             row.add_child(wrap(label(_('No problems found'), 'lh-issue-text', {x_expand: true})));
             ps.add_child(row);
         }
+        let otherShown = false;
         for (const i of issues) {
+            // cable, logs, heat, file system: listed after the health issues, not in the score
+            if (i.scope === 'other' && !otherShown) {
+                otherShown = true;
+                ps.add_child(wrap(label(`${_('Other problems')} · ${_('They do not lower the health score.')}`, 'lh-issue-text dim-label', {x_expand: true})));
+            }
             const row = box(false, {style_class: `lh-issue lh-issue-${i.severity}`});
             row.add_child(icon(SEVERITY_ICON[i.severity] ?? SEVERITY_ICON.info, 'lh-issue-icon'));
             row.add_child(wrap(label(fmt.issueText(i, unit), 'lh-issue-text', {x_expand: true})));

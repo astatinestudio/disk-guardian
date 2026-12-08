@@ -231,6 +231,12 @@ sudo systemctl restart disk-guardian  # 使 /etc/diskguardian/collector.conf 的
 <a id="changelog"></a>
 ## 更新日志
 
+### 1.5.3
+
+- **健康度仅依据 SMART**：健康评分现在只依据磁盘自身的 SMART 数据，与专业磁盘工具一致。
+- **其他问题单独列出**：线缆导致的 CRC 错误、Windows 错误日志、需要修复的文件系统和温度过高会列在“其他问题”中，不再降低评分。
+- USB 磁盘的 CRC 错误现在提示检查 USB 线缆和接口，而不是 SATA 线缆。
+
 ### 1.5.2
 
 - **性能页面**：通过两张实时图表显示读写速度和磁盘活动，并提供累计和平均读取 / 写入数据量，以及当前、平均和最大传输速率。

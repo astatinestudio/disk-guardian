@@ -731,4 +731,10 @@ export default {
     // floating widget: several disks
     'Disks in the widget': 'دیسک‌های ویجت',
     'Pick one disk or several. With none picked, the widget shows the default disk.': 'یک یا چند دیسک را انتخاب کنید. اگر هیچ‌کدام انتخاب نشود، ویجت دیسک پیش‌فرض را نشان می‌دهد.',
+    // health from SMART only
+    '{count} CRC errors — check the USB cable and port': '{count} خطای CRC — کابل و پورت USB را بررسی کنید',
+    'The disk itself reports no problems': 'خود دیسک مشکلی گزارش نمی‌کند',
+    'Other problems': 'مشکلات دیگر',
+    'Cable, system log, temperature or file system. They do not lower the health score.': 'کابل، گزارش سیستم، دما یا فایل‌سیستم. این موارد امتیاز سلامت را کم نمی‌کنند.',
+    'They do not lower the health score.': 'این موارد امتیاز سلامت را کم نمی‌کنند.',
 };

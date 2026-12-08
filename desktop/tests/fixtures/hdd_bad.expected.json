@@ -180,14 +180,16 @@
         "params": {
           "temp": 57,
           "limit": 55
-        }
+        },
+        "scope": "other"
       },
       {
         "severity": "info",
         "code": "error_log",
         "params": {
           "count": 7
-        }
+        },
+        "scope": "other"
       }
     ]
   }

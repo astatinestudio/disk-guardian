@@ -730,4 +730,10 @@ export default {
     // floating widget: several disks
     'Disks in the widget': 'Ổ đĩa trong widget',
     'Pick one disk or several. With none picked, the widget shows the default disk.': 'Chọn một hoặc nhiều ổ đĩa. Nếu không chọn, widget hiển thị ổ đĩa mặc định.',
+    // health from SMART only
+    '{count} CRC errors — check the USB cable and port': '{count} lỗi CRC — kiểm tra cáp và cổng USB',
+    'The disk itself reports no problems': 'Bản thân ổ đĩa không báo lỗi nào',
+    'Other problems': 'Vấn đề khác',
+    'Cable, system log, temperature or file system. They do not lower the health score.': 'Cáp, nhật ký hệ thống, nhiệt độ hoặc hệ thống tệp. Không làm giảm điểm sức khỏe.',
+    'They do not lower the health score.': 'Không làm giảm điểm sức khỏe.',
 };

@@ -730,4 +730,10 @@ export default {
     // floating widget: several disks
     'Disks in the widget': 'Schijven in de widget',
     'Pick one disk or several. With none picked, the widget shows the default disk.': 'Kies één of meer schijven. Zonder keuze toont de widget de standaardschijf.',
+    // health from SMART only
+    '{count} CRC errors — check the USB cable and port': '{count} CRC-fouten — controleer de USB-kabel en -poort',
+    'The disk itself reports no problems': 'De schijf zelf meldt geen problemen',
+    'Other problems': 'Andere problemen',
+    'Cable, system log, temperature or file system. They do not lower the health score.': 'Kabel, systeemlogboek, temperatuur of bestandssysteem. Ze verlagen de gezondheidsscore niet.',
+    'They do not lower the health score.': 'Ze verlagen de gezondheidsscore niet.',
 };

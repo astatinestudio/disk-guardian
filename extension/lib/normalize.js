@@ -367,6 +367,9 @@ export function evaluate(d) {
     const issues = [];
     let ded = 0;
     const add = (severity, code, params = {}) => issues.push({severity, code, params});
+    // problems that are not the disk wearing out (cable, logs, heat, file system): listed
+    // apart and never lower the health score, which comes from SMART alone
+    const side = (severity, code, params = {}) => issues.push({severity, code, params, scope: 'other'});
     const sm = d.smart ?? {};
     const c = d.counters ?? {};
 
@@ -434,15 +437,11 @@ export function evaluate(d) {
         ded += 10;
     }
     n = cnt('crc_errors');
-    if (n) {
-        add(n >= 50 ? 'warning' : 'info', 'crc_errors', {count: n});
-        ded += n >= 50 ? 5 : 2;
-    }
+    if (n)
+        side(n >= 50 ? 'warning' : 'info', d.bus === 'usb' ? 'crc_errors_usb' : 'crc_errors', {count: n});
     n = cnt('error_log_entries');
-    if (n && d.kind !== 'nvme') {
-        add('info', 'error_log', {count: n});
-        ded += Math.min(5, n);
-    }
+    if (n && d.kind !== 'nvme')
+        side('info', 'error_log', {count: n});
     if (d.nvme) {
         const cw = cnt('critical_warning');
         if (cw) {
@@ -486,24 +485,18 @@ export function evaluate(d) {
     const temp = d.temperature ?? {};
     const cur = temp.current;
     const limit = temp.warn_limit || DEFAULT_TEMP_LIMIT[d.kind] || DEFAULT_TEMP_LIMIT[d.media] || 60;
-    if (typeof cur === 'number' && cur >= limit) {
-        add('warning', 'temp_high', {temp: cur, limit});
-        ded += 5;
-    }
+    if (typeof cur === 'number' && cur >= limit)
+        side('warning', 'temp_high', {temp: cur, limit});
 
     for (const b of d.btrfs ?? []) {
-        if (b.errors_total) {
-            add('warning', 'btrfs_errors', {count: b.errors_total, mount: b.mount});
-            ded += 15;
-        }
+        if (b.errors_total)
+            side('warning', 'btrfs_errors', {count: b.errors_total, mount: b.mount});
         const scrubErr = b.scrub?.errors;
-        if (scrubErr && String(scrubErr).toLowerCase() !== 'no errors found') {
-            add('warning', 'btrfs_scrub_errors', {mount: b.mount, text: scrubErr});
-            ded += 10;
-        }
+        if (scrubErr && String(scrubErr).toLowerCase() !== 'no errors found')
+            side('warning', 'btrfs_scrub_errors', {mount: b.mount, text: scrubErr});
     }
 
-    const sev = new Set(issues.map(i => i.severity));
+    const sev = new Set(issues.filter(isHealth).map(i => i.severity));
     if (!sm.available && !sev.has('warning') && !sev.has('critical'))
         return {score: null, level: 'unknown', issues};
 
@@ -520,8 +513,7 @@ export function evaluate(d) {
     } else {
         level = 'good';
     }
-    const order = {critical: 0, warning: 1, info: 2};
-    issues.sort((a, b) => (order[a.severity] ?? 3) - (order[b.severity] ?? 3));
+    issues.sort(bySeverity);
     return {score, level, issues};
 }
 
@@ -600,10 +592,16 @@ export function normalizeDisk(rd) {
 
 /** Issues from Windows itself: disk health status, System log disk errors (30 days),
  *  file system health, and the surface read test. Returns {issues, ded}. */
-export function windowsChecks(d) {
+export function windowsChecks(d, all = false) {
     const issues = [];
     let ded = 0;
     const add = (severity, code, params = {}) => issues.push({severity, code, params});
+    // the Windows log and the file system: shown apart, they count only when there is no SMART
+    const side = (severity, code, params = {}, cost = 0) => {
+        issues.push({severity, code, params, ...(all ? {} : {scope: 'other'})});
+        if (all)
+            ded += cost;
+    };
     const w = d.windows ?? {};
     if (w.health === 'Unhealthy') {
         add('critical', 'win_unhealthy');
@@ -613,20 +611,14 @@ export function windowsChecks(d) {
         ded += 20;
     }
     const ev = w.events ?? {};
-    if (ev.bad_blocks > 0) {
-        add('critical', 'disk_bad_blocks', {count: ev.bad_blocks});
-        ded += 40;
-    }
+    if (ev.bad_blocks > 0)
+        side(all ? 'critical' : 'warning', 'disk_bad_blocks', {count: ev.bad_blocks}, 40);
     const io = (ev.controller || 0) + (ev.paging || 0) + (ev.retried || 0);
-    if (io > 0) {
-        add('warning', 'disk_io_errors', {count: io});
-        ded += Math.min(30, 10 + io);
-    }
+    if (io > 0)
+        side(all || io >= 50 ? 'warning' : 'info', 'disk_io_errors', {count: io}, Math.min(30, 10 + io));
     for (const v of d.volumes ?? []) {
-        if (v.health && v.health !== 'Healthy') {
-            add('warning', 'fs_repair', {letter: v.letter});
-            ded += 10;
-        }
+        if (v.health && v.health !== 'Healthy')
+            side('warning', 'fs_repair', {letter: v.letter}, 10);
     }
     const rt = d.read_test;
     if (rt && !rt.running && !rt.error && rt.errors > 0) {
@@ -636,8 +628,11 @@ export function windowsChecks(d) {
     return {issues, ded};
 }
 
+/** An issue that is about the health of the disk itself (and counts in its score). */
+export const isHealth = i => i.scope !== 'other';
+
 function level(issues, score) {
-    const sev = new Set(issues.map(i => i.severity));
+    const sev = new Set(issues.filter(isHealth).map(i => i.severity));
     if (sev.has('critical'))
         return ['critical', Math.min(score, 30)];
     if (sev.has('warning'))
@@ -646,7 +641,10 @@ function level(issues, score) {
 }
 
 const ORDER = {critical: 0, warning: 1, info: 2};
-const bySeverity = (a, b) => (ORDER[a.severity] ?? 3) - (ORDER[b.severity] ?? 3);
+/** Health issues first, then the other problems; the worst first in each. */
+function bySeverity(a, b) {
+    return (isHealth(b) - isHealth(a)) || (ORDER[a.severity] ?? 3) - (ORDER[b.severity] ?? 3);
+}
 
 /** SMART health plus the Windows checks. */
 export function withWindowsChecks(h, d) {
@@ -664,7 +662,7 @@ export function withWindowsChecks(h, d) {
 
 /** Health of a flash drive (no SMART): Windows checks + read test only. */
 export function flashHealth(d) {
-    const {issues, ded} = windowsChecks(d);
+    const {issues, ded} = windowsChecks(d, true);
     const rt = d.read_test;
     if (!rt || rt.aborted || rt.error || (rt.running && !(rt.errors > 0)))
         issues.push({severity: 'info', code: 'readtest_none', params: {}});

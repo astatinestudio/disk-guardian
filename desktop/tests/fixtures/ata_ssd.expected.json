@@ -145,7 +145,7 @@
   },
   "kind": "ssd",
   "health": {
-    "score": 88,
+    "score": 90,
     "level": "warning",
     "issues": [
       {
@@ -160,7 +160,8 @@
         "code": "crc_errors",
         "params": {
           "count": 12
-        }
+        },
+        "scope": "other"
       }
     ]
   }

@@ -730,4 +730,10 @@ export default {
     // floating widget: several disks
     'Disks in the widget': '小组件中的磁盘',
     'Pick one disk or several. With none picked, the widget shows the default disk.': '选择一个或多个磁盘。未选择时，小组件显示默认磁盘。',
+    // health from SMART only
+    '{count} CRC errors — check the USB cable and port': '{count} 个 CRC 错误 — 请检查 USB 线缆和接口',
+    'The disk itself reports no problems': '磁盘本身未报告问题',
+    'Other problems': '其他问题',
+    'Cable, system log, temperature or file system. They do not lower the health score.': '线缆、系统日志、温度或文件系统问题，不会降低健康评分。',
+    'They do not lower the health score.': '不会降低健康评分。',
 };

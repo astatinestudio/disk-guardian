@@ -332,6 +332,7 @@ function stat(caption, value, sub = '', level = null, cls = '') {
 function healthCard(d) {
     const h = d.health ?? {};
     const issues = h.issues ?? [];
+    const own = issues.filter(i => i.scope !== 'other'), other = issues.filter(i => i.scope === 'other');
     const score = typeof h.score === 'number' ? Math.max(0, Math.min(100, h.score)) : null;
     return `<section class="card health span-2">
         <div class="health-top">
@@ -341,8 +342,11 @@ function healthCard(d) {
             <span class="score-track"><i class="score-fill lvl-${lvl(h.level)}" style="inline-size:${score}%"></i></span>
             <span class="score-scale"><span>${esc(fmt.num(0))}</span><span>${esc(fmt.num(100))}</span></span></div>`}
         </div>
-        <div class="issues">${issues.length ? issues.map(issueRow).join('')
-            : `<div class="issue issue-good">${icon('ok')}<span>${esc(_('No problems found'))}</span></div>`}</div>
+        <div class="issues">${own.length ? own.map(issueRow).join('')
+            : `<div class="issue issue-good">${icon('ok')}<span>${esc(other.length ? _('The disk itself reports no problems') : _('No problems found'))}</span></div>`}</div>
+        ${other.length ? `<div class="issues-other"><span class="cap">${esc(_('Other problems'))}</span>
+          <small>${esc(_('Cable, system log, temperature or file system. They do not lower the health score.'))}</small>
+          <div class="issues">${other.map(issueRow).join('')}</div></div>` : ''}
       </section>`;
 }
 

@@ -730,4 +730,10 @@ export default {
     // floating widget: several disks
     'Disks in the widget': '위젯에 표시할 디스크',
     'Pick one disk or several. With none picked, the widget shows the default disk.': '디스크를 하나 이상 선택하세요. 선택하지 않으면 기본 디스크를 표시합니다.',
+    // health from SMART only
+    '{count} CRC errors — check the USB cable and port': 'CRC 오류 {count}개 — USB 케이블과 포트를 확인하세요',
+    'The disk itself reports no problems': '디스크 자체는 문제를 보고하지 않습니다',
+    'Other problems': '기타 문제',
+    'Cable, system log, temperature or file system. They do not lower the health score.': '케이블, 시스템 로그, 온도 또는 파일 시스템. 상태 점수를 낮추지 않습니다.',
+    'They do not lower the health score.': '상태 점수를 낮추지 않습니다.',
 };
