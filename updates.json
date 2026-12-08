@@ -107,11 +107,38 @@
         "vi": "Điểm sức khỏe giờ chỉ dựa trên dữ liệu SMART của chính ổ đĩa, giống các công cụ chuyên dụng. Các vấn đề không phải do ổ đĩa hao mòn (lỗi CRC do cáp, nhật ký lỗi Windows, hệ thống tệp cần sửa, nhiệt độ cao) được liệt kê riêng trong «Vấn đề khác» và không còn làm giảm điểm. Lỗi CRC trên ổ USB giờ hướng tới cáp và cổng USB.",
         "zh": "健康评分现在只依据磁盘自身的 SMART 数据，与专业磁盘工具一致。与磁盘本身磨损无关的问题（线缆导致的 CRC 错误、Windows 错误日志、需要修复的文件系统、温度过高）会单独列在“其他问题”中，不再降低评分。USB 磁盘的 CRC 错误现在会提示检查 USB 线缆和接口。"
       }
+    },
+    "1.5.4": {
+      "release_url": "https://github.com/astatinestudio/disk-guardian/releases/tag/v1.5.4",
+      "base_url": "https://github.com/astatinestudio/disk-guardian/releases/download/v1.5.4/",
+      "checksums_file": "SHA256SUMS.txt",
+      "signature_file": "SHA256SUMS.txt.sig",
+      "notes": {
+        "en": "Updates work on more networks: the app now uses the system proxy (the one your browser and VPN use) and more mirrors (jsDelivr, GitHub API) to check for and download updates. If an update still cannot be reached, the app suggests what to do and offers a link to download it from the website.",
+        "fa": "به‌روزرسانی روی شبکه‌های بیشتری کار می‌کند: برنامه حالا برای بررسی و دانلود به‌روزرسانی از پراکسی سیستم (همان که مرورگر و VPN استفاده می‌کنند) و آینه‌های بیشتر (jsDelivr و API گیت‌هاب) استفاده می‌کند. اگر باز هم به‌روزرسانی در دسترس نباشد، برنامه راه‌حل را می‌گوید و لینک دانلود از وب‌سایت را نشان می‌دهد.",
+        "ar": "تعمل التحديثات على شبكات أكثر: يستخدم التطبيق الآن وكيل النظام (الذي يستخدمه المتصفح و VPN) ومرايا إضافية (jsDelivr و GitHub API) للتحقق من التحديثات وتنزيلها. إذا تعذّر الوصول إلى التحديث، يقترح التطبيق ما يجب فعله ويعرض رابطًا لتنزيله من الموقع.",
+        "de": "Updates funktionieren in mehr Netzwerken: Die App nutzt jetzt den Systemproxy (den auch Browser und VPN nutzen) und weitere Spiegel (jsDelivr, GitHub-API), um Updates zu suchen und herunterzuladen. Ist ein Update trotzdem nicht erreichbar, zeigt die App, was zu tun ist, und einen Link zum Download von der Website.",
+        "es": "Las actualizaciones funcionan en más redes: la app ahora usa el proxy del sistema (el que usan el navegador y la VPN) y más espejos (jsDelivr, API de GitHub) para buscar y descargar actualizaciones. Si aun así no se alcanza, la app indica qué hacer y ofrece un enlace para descargarla del sitio web.",
+        "fr": "Les mises à jour fonctionnent sur davantage de réseaux : l’app utilise maintenant le proxy système (celui du navigateur et du VPN) et d’autres miroirs (jsDelivr, API GitHub) pour chercher et télécharger les mises à jour. Si elles restent inaccessibles, l’app indique quoi faire et propose un lien de téléchargement sur le site.",
+        "hi": "अपडेट अब अधिक नेटवर्क पर काम करते हैं: ऐप अपडेट जाँचने और डाउनलोड करने के लिए सिस्टम प्रॉक्सी (जो ब्राउज़र और VPN इस्तेमाल करते हैं) और अधिक मिरर (jsDelivr, GitHub API) का उपयोग करता है। अगर फिर भी अपडेट न मिले, तो ऐप उपाय बताता है और वेबसाइट से डाउनलोड का लिंक देता है।",
+        "id": "Pembaruan berfungsi di lebih banyak jaringan: aplikasi kini memakai proxy sistem (yang dipakai browser dan VPN) dan lebih banyak mirror (jsDelivr, GitHub API) untuk memeriksa dan mengunduh pembaruan. Jika masih tidak terjangkau, aplikasi memberi saran dan tautan untuk mengunduh dari situs web.",
+        "it": "Gli aggiornamenti funzionano su più reti: l’app ora usa il proxy di sistema (quello di browser e VPN) e altri mirror (jsDelivr, API di GitHub) per cercare e scaricare gli aggiornamenti. Se non sono comunque raggiungibili, l’app indica cosa fare e offre un link per scaricarli dal sito web.",
+        "ja": "より多くのネットワークで更新できるようになりました。更新の確認とダウンロードに、システムプロキシ（ブラウザーや VPN が使うもの）と追加のミラー（jsDelivr、GitHub API）を使います。それでも届かない場合は対処方法を表示し、Web サイトからダウンロードするリンクを示します。",
+        "ko": "더 많은 네트워크에서 업데이트가 작동합니다. 이제 앱은 업데이트 확인과 다운로드에 시스템 프록시(브라우저와 VPN이 쓰는 것)와 추가 미러(jsDelivr, GitHub API)를 사용합니다. 그래도 연결되지 않으면 해결 방법과 웹사이트 다운로드 링크를 보여 줍니다.",
+        "nl": "Updates werken op meer netwerken: de app gebruikt nu de systeemproxy (die ook browser en VPN gebruiken) en meer mirrors (jsDelivr, GitHub-API) om updates te zoeken en te downloaden. Lukt het toch niet, dan geeft de app advies en een link om te downloaden van de website.",
+        "pl": "Aktualizacje działają w większej liczbie sieci: aplikacja używa teraz proxy systemowego (tego samego co przeglądarka i VPN) oraz dodatkowych serwerów lustrzanych (jsDelivr, API GitHub) do sprawdzania i pobierania aktualizacji. Jeśli nadal są niedostępne, aplikacja podpowiada, co zrobić, i daje link do pobrania ze strony.",
+        "pt": "As atualizações funcionam em mais redes: o app agora usa o proxy do sistema (o mesmo do navegador e da VPN) e mais espelhos (jsDelivr, API do GitHub) para verificar e baixar atualizações. Se ainda assim não for possível, o app sugere o que fazer e oferece um link para baixar do site.",
+        "ru": "Обновления работают в большем числе сетей: приложение теперь использует системный прокси (тот же, что браузер и VPN) и дополнительные зеркала (jsDelivr, GitHub API) для проверки и загрузки обновлений. Если обновление всё равно недоступно, приложение подскажет, что делать, и даст ссылку для загрузки с сайта.",
+        "tr": "Güncellemeler daha fazla ağda çalışıyor: uygulama artık güncellemeleri denetlemek ve indirmek için sistem proxy’sini (tarayıcının ve VPN’in kullandığı) ve ek yansıları (jsDelivr, GitHub API) kullanıyor. Yine de ulaşılamazsa uygulama ne yapılacağını söyler ve web sitesinden indirme bağlantısı sunar.",
+        "uk": "Оновлення працюють у більшій кількості мереж: програма тепер використовує системний проксі (той самий, що браузер і VPN) та додаткові дзеркала (jsDelivr, GitHub API) для перевірки й завантаження оновлень. Якщо оновлення все одно недоступне, програма підкаже, що робити, і дасть посилання для завантаження із сайту.",
+        "vi": "Cập nhật hoạt động trên nhiều mạng hơn: ứng dụng giờ dùng proxy hệ thống (cùng proxy của trình duyệt và VPN) và thêm máy chủ phản chiếu (jsDelivr, GitHub API) để kiểm tra và tải bản cập nhật. Nếu vẫn không truy cập được, ứng dụng sẽ gợi ý cách xử lý và đưa liên kết tải từ trang web.",
+        "zh": "更新可在更多网络下使用：应用现在会通过系统代理（浏览器和 VPN 使用的代理）以及更多镜像（jsDelivr、GitHub API）检查和下载更新。如果仍然无法连接，应用会给出处理建议，并提供从网站下载的链接。"
+      }
     }
   },
   "platforms": {
     "linux": {
-      "version": "1.5.3",
+      "version": "1.5.4",
       "mandatory": false,
       "downloads": {
         "appimage-aarch64": {
@@ -135,7 +162,7 @@
       }
     },
     "macos": {
-      "version": "1.5.3",
+      "version": "1.5.4",
       "mandatory": false,
       "downloads": {
         "dmg-aarch64": {
@@ -153,7 +180,7 @@
       }
     },
     "windows": {
-      "version": "1.5.3",
+      "version": "1.5.4",
       "mandatory": false,
       "downloads": {
         "installer-arm64": {
