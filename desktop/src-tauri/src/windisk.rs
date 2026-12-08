@@ -362,3 +362,28 @@ pub fn list() -> Vec<Value> {
     }
     disks
 }
+
+// ------------------------------------------------------------------ live I/O counters
+
+const IOCTL_DISK_PERFORMANCE: u32 = 0x0007_0020;
+
+/// Read / write counters of PhysicalDrive `n` since boot (the ones Task Manager shows):
+/// `(bytes read, bytes written, reads, writes, busy time, query time)`, times in 100 ns; the
+/// busy time only means something as a difference between two calls.
+/// No admin rights needed: the disk is opened for queries only.
+pub fn io_counters(n: u32) -> Option<(u64, u64, u64, u64, u64, u64)> {
+    let h = open(&format!(r"\\.\PhysicalDrive{n}"))?;
+    // DISK_PERFORMANCE: BytesRead, BytesWritten, ReadTime, WriteTime, IdleTime (i64),
+    // ReadCount, WriteCount, QueueDepth, SplitCount (u32), QueryTime (i64), ...
+    let mut out = [0u8; 88];
+    if ioctl(&h, IOCTL_DISK_PERFORMANCE, &[], &mut out)? < 64 {
+        return None;
+    }
+    let read = i64_at(&out, 0)? as u64;
+    let written = i64_at(&out, 8)? as u64;
+    let idle = i64_at(&out, 32)? as u64;
+    let reads = u32_at(&out, 40)? as u64;
+    let writes = u32_at(&out, 44)? as u64;
+    let query = i64_at(&out, 56)? as u64;
+    Some((read, written, reads, writes, query.saturating_sub(idle), query))
+}

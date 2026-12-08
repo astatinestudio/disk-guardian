@@ -151,6 +151,8 @@ export default class DiskGuardianPreferences extends ExtensionPreferences {
         g.add(switchRow(settings, 'notify-health', _('Health alerts')));
 
         const t = group(page, _('Temperature thresholds (°C)'));
+        t.add(switchRow(settings, 'temp-from-disk', _('Use the limits each disk reports'),
+            _('Disks that report no limits use the values below.')));
         const rows = [
             ['temp-warn-hdd', _('HDD warning')], ['temp-crit-hdd', _('HDD critical')],
             ['temp-warn-ssd', _('SATA SSD warning')], ['temp-crit-ssd', _('SATA SSD critical')],

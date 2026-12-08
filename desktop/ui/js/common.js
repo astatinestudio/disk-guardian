@@ -85,7 +85,7 @@ export async function loadState() {
     return out;
 }
 
-/** Windows: health badge (score circle + check / ! / x) on every drive letter in
+/** Windows: health badge (score on a colored pill, drive picture by kind) on every drive letter in
  *  File Explorer. Every open window sends it; the app ignores repeats (and the setting being off). */
 function syncExplorer(state) {
     const drives = [];
@@ -96,7 +96,7 @@ function syncExplorer(state) {
         const score = Number.isFinite(h.score) ? Math.round(h.score) : null;
         for (const v of d.volumes ?? []) {
             if (v.letter)
-                drives.push({letter: v.letter, level: h.level, score});
+                drives.push({letter: v.letter, level: h.level, score, kind: d.kind ?? null, bus: d.bus ?? null});
         }
     }
     invoke('set_explorer_health', {drives}).catch(() => {});

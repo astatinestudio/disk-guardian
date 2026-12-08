@@ -300,27 +300,44 @@ fn shq(s: &str) -> String {
 
 /// Starts the platform installer in a detached helper that waits for this process to
 /// exit, installs (one administrator prompt) and starts the new version.
-fn launch_installer(file: &Path, dir: &Path) -> Result<(), String> {
+/// Windows: start `file` with administrator rights (the UAC prompt, owned by window `hwnd`).
+/// Returns once the user has answered the prompt; an error when it was declined.
+#[cfg(windows)]
+fn run_elevated(file: &Path, args: &str, hwnd: isize) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (verb, path, params) = (wide("runas"), wide(&file.display().to_string()), wide(args));
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOASYNC;
+    info.hwnd = hwnd as _;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = path.as_ptr();
+    info.lpParameters = params.as_ptr();
+    info.nShow = SW_SHOWNORMAL;
+    if unsafe { ShellExecuteExW(&mut info) } != 0 {
+        return Ok(());
+    }
+    let e = std::io::Error::last_os_error();
+    // ERROR_CANCELLED: "No" in the administrator prompt
+    Err(if e.raw_os_error() == Some(1223) { "cancelled".into() } else { e.to_string() })
+}
+
+fn launch_installer(file: &Path, dir: &Path, hwnd: isize) -> Result<(), String> {
+    #[cfg(not(windows))]
+    let _ = hwnd;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let pid = std::process::id();
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        let q = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "''"));
-        let script = format!(
-            "try {{ Wait-Process -Id {pid} -Timeout 60 -ErrorAction SilentlyContinue }} catch {{}}\n\
-             try {{ Start-Process -FilePath {} -ArgumentList '/S' -Verb RunAs -Wait }} catch {{}}\n\
-             Start-Process -FilePath {}\n",
-            q(file), q(&exe));
-        let ps1 = dir.join("install.ps1");
-        std::fs::write(&ps1, script).map_err(|e| e.to_string())?;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        Command::new("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"])
-            .arg(&ps1)
-            .creation_flags(crate::collector::CREATE_NO_WINDOW | DETACHED_PROCESS)
-            .spawn().map_err(|e| e.to_string())?;
-        Ok(())
+        // The administrator prompt is asked for here, by the app itself while its window is
+        // in front: asked for by a hidden helper, Windows often only flashes it in the taskbar
+        // and the update silently never happens. The installer (/S silent) stops the service,
+        // closes this app if it is still running and, with /R, starts the new version as the
+        // signed-in user (not elevated).
+        let _ = (pid, dir, &exe);
+        run_elevated(file, "/S /R", hwnd)
     }
     #[cfg(target_os = "macos")]
     {
@@ -436,7 +453,12 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
     let (file, dir) = tauri::async_runtime::spawn_blocking(move || prepare(|done, total| {
         let _ = handle.emit("update-progress", json!({"done": done, "total": total}));
     })).await.map_err(|e| e.to_string())??;
-    launch_installer(&file, &dir)?;
+    // the main window owns the administrator prompt, so Windows shows it in front
+    #[cfg(windows)]
+    let hwnd = tauri::Manager::get_webview_window(&app, "main").and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize).unwrap_or(0);
+    #[cfg(not(windows))]
+    let hwnd = 0;
+    launch_installer(&file, &dir, hwnd)?;
     let _ = app.emit("update-installing", ());
     std::thread::sleep(std::time::Duration::from_millis(600));
     app.exit(0);

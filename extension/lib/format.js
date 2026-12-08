@@ -119,9 +119,29 @@ function tempClass(disk) {
     return disk.media === 'hdd' ? 'hdd' : 'ssd';
 }
 
+/** The limits [warning, critical] the disk reports itself (NVMe WCTEMP / CCTEMP, ATA SCT),
+ *  each null when missing or not believable. */
+export function diskTempLimits(disk) {
+    const t = disk.temperature ?? {};
+    const ok = v => (typeof v === 'number' && v >= 40 && v <= 110 ? v : null);
+    return [ok(t.warn_limit), ok(t.crit_limit)];
+}
+
+/** [warning, critical] °C of a disk: by default the limits the disk reports itself, else the
+ *  values set for its type. Same rule as temp_level() in desktop/src-tauri/src/app.rs. */
 export function tempThresholds(settings, disk) {
     const k = tempClass(disk);
-    return [settings.get_int(`temp-warn-${k}`), settings.get_int(`temp-crit-${k}`)];
+    let w = settings.get_int(`temp-warn-${k}`), c = settings.get_int(`temp-crit-${k}`);
+    if (settings.get_boolean('temp-from-disk')) {
+        const [dw, dc] = diskTempLimits(disk);
+        if (dw && dc && dc > dw)
+            [w, c] = [dw, dc];
+        else if (dw)
+            [w, c] = [dw, Math.max(c, dw + 5)];
+        else if (dc)
+            [w, c] = [Math.min(w, dc - 5), dc];
+    }
+    return [w, c];
 }
 
 /** 'ok' | 'warn' | 'crit' | 'unknown' */

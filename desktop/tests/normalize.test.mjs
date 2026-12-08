@@ -135,3 +135,18 @@ test('disk whose first SMART read is still running', () => {
     assert.equal(failed.smart.pending, false);
     assert.equal(failed.health.issues[0].code, 'smart_read_failed');
 });
+
+test('temperature limits: the disk\'s own by default, the type\'s values otherwise', async () => {
+    const {tempThresholds} = await import('../../extension/lib/format.js');
+    const settings = o => ({get_int: k => o[k] ?? 0, get_boolean: k => Boolean(o[k])});
+    const base = {'temp-warn-nvme': 65, 'temp-crit-nvme': 78, 'temp-warn-hdd': 50, 'temp-crit-hdd': 58};
+    const nvme = {kind: 'nvme', temperature: {warn_limit: 82, crit_limit: 85}};
+    assert.deepEqual(tempThresholds(settings({...base, 'temp-from-disk': true}), nvme), [82, 85]);
+    assert.deepEqual(tempThresholds(settings({...base, 'temp-from-disk': false}), nvme), [65, 78]);
+    // only a warning limit: critical stays above it
+    const hdd = {kind: 'hdd', media: 'hdd', temperature: {warn_limit: 60}};
+    assert.deepEqual(tempThresholds(settings({...base, 'temp-from-disk': true}), hdd), [60, 65]);
+    // unbelievable values are ignored
+    const odd = {kind: 'nvme', temperature: {warn_limit: 0, crit_limit: 250}};
+    assert.deepEqual(tempThresholds(settings({...base, 'temp-from-disk': true}), odd), [65, 78]);
+});

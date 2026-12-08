@@ -101,5 +101,6 @@
     <key name="temp-crit-ssd" type="i"><default>70</default><summary>SATA SSD critical temperature (C)</summary></key>
     <key name="temp-warn-nvme" type="i"><default>65</default><summary>NVMe warning temperature (C)</summary></key>
     <key name="temp-crit-nvme" type="i"><default>78</default><summary>NVMe critical temperature (C)</summary></key>
+    <key name="temp-from-disk" type="b"><default>true</default><summary>Use the temperature limits each disk reports</summary><description>Warning and critical temperatures come from the disk itself (NVMe WCTEMP / CCTEMP, ATA SCT) when it reports them; the values per disk type are used for disks that do not.</description></key>
   </schema>
 </schemalist>

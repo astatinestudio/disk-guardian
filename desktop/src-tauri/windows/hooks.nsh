@@ -3,8 +3,11 @@
 ; collector service; the app itself never needs administrator rights.
 
 !macro NSIS_HOOK_PREINSTALL
-  ; an upgrade must not try to overwrite the running service executable
+  ; an upgrade must not try to overwrite the running service executable: stop it, wait
+  ; until it has really stopped (up to 20 s), and end a smartctl.exe of this folder that is
+  ; still reading a disk (a silent install gives up on a file it cannot replace)
   nsExec::Exec 'sc.exe stop DiskGuardian'
+  nsExec::Exec `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "try { (Get-Service DiskGuardian -ErrorAction Stop).WaitForStatus('Stopped', '00:00:20') } catch {}; Get-Process smartctl -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like '$INSTDIR\*' } | Stop-Process -Force -ErrorAction SilentlyContinue"`
   ; the app's former name (Disk Health): remove its service and its installation
   nsExec::Exec 'sc.exe stop DiskHealth'
   Sleep 2000

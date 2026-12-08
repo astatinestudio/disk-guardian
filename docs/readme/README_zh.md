@@ -5,7 +5,7 @@
 # Disk Guardian
 
 **在磁盘出故障之前，先了解它。**<br>
-为每块磁盘提供 SMART 健康检测、实时温度和早期预警，支持 Windows、macOS 和 Linux。
+为每块磁盘提供 SMART 健康检测、实时温度、实时性能和早期预警，支持 Windows、macOS 和 Linux。
 
 [![Release](https://img.shields.io/github/v/release/astatinestudio/disk-guardian?style=flat-square&label=release&color=2f6feb)](https://github.com/astatinestudio/disk-guardian/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/astatinestudio/disk-guardian/total?style=flat-square&label=downloads&color=2f6feb)](https://github.com/astatinestudio/disk-guardian/releases)
@@ -13,7 +13,7 @@
 [![License](https://img.shields.io/github/license/astatinestudio/disk-guardian?style=flat-square&color=0cf)](../../LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20·%20macOS%20·%20Linux-555?style=flat-square)](#download)
 
-[下载](#download) · [功能](#features) · [工作原理](#how-it-works) · [常见问题](#faq) · [开发](../DEVELOPMENT.md)
+[下载](#download) · [功能](#features) · [工作原理](#how-it-works) · [常见问题](#faq) · [更新日志](#changelog) · [开发](../DEVELOPMENT.md)
 
 <sub>[English](../../README.md) · 简体中文 · [Русский](README_ru.md) · [فارسی](README_fa.md)</sub>
 
@@ -25,7 +25,7 @@
 
 磁盘很少会毫无征兆地损坏。重新分配的扇区、不断增加的错误计数、磨损的闪存，或是一直高温运行的硬盘，
 通常会在故障发生前几周就出现在磁盘自身的 SMART 数据中。**Disk Guardian** 读取电脑中每块磁盘的这些数据，
-将其转化为一个健康评分，并用通俗的语言加以解释。它实时监测温度，并在情况变化时提醒你。
+将其转化为一个健康评分，并用通俗的语言加以解释。它实时监测温度和磁盘活动，并在情况变化时通过通知、声音或电子邮件提醒你。
 
 它免费且开源（GPL-3.0 许可证），可在 Windows 10/11（x64、ARM64、x86）、macOS 10.15+ 以及几乎所有 Linux 发行版上运行。
 
@@ -47,8 +47,8 @@
 </td>
 <td width="33%" valign="top">
 
-**早期预警**<br>
-磁盘温度过高（按磁盘类型设置阈值）或健康状况变差时发出通知。
+**早期预警，随你设置**<br>
+为每个事件选择通知、声音或电子邮件：预计故障、健康度低、温度过高、新的错误、可用空间不足等。
 
 </td>
 </tr>
@@ -56,13 +56,13 @@
 <td valign="top">
 
 **完整信息**<br>
-完整的 SMART 属性表、NVMe 健康日志、SAS 计数器、通电时间和写入数据量。
+完整的 SMART 属性表、NVMe 健康日志、SAS 计数器、通电时间，以及带图表的实时读写速度。
 
 </td>
 <td valign="top">
 
 **就在你常看的地方**<br>
-托盘或菜单栏中的温度、浮动小组件、Windows 任务栏以及 GNOME 面板扩展。
+托盘或菜单栏中一块或全部磁盘的温度、可显示一块或多块磁盘的浮动小组件、Windows 任务栏以及 GNOME 面板扩展。
 
 </td>
 <td valign="top">
@@ -80,11 +80,14 @@
 | 类别 | 内容 |
 |---|---|
 | **监测** | 健康评分 · SMART 属性 · NVMe 健康日志 · SAS 计数器 · 坏扇区和待处理扇区 · CRC 错误 · SSD 磨损 · 写入 / 读取数据量 |
-| **温度** | 实时读数 · 带最低 / 最高值的 24 小时图表 · 按磁盘类型设置的警告和危险阈值 · °C 或 °F |
+| **温度** | 实时读数 · 带最低 / 最高值的 24 小时图表 · 使用磁盘自身报告的警告和危险阈值，或按磁盘类型设置 · °C 或 °F |
+| **性能** | 实时读写速度 · 磁盘活动百分比 · 活动和传输速率图表 · 累计和平均读取 / 写入数据量 · 当前、平均和最大传输速率 |
+| **警报** | 每个事件可选通知、声音和 / 或电子邮件：预计故障 · 健康度低于阈值 · 警告或危险温度 · 新的磁盘错误 · 可用空间不足 · 自检完成 · 磁盘连接或断开 · 问题持续时重复提醒 |
+| **电子邮件** | 任意 SMTP 服务器（STARTTLS、SSL 或不加密） · 多个收件人、抄送和密送 · 测试邮件 · 每日状态邮件 · 密码加密保存在本机 |
 | **使用情况** | 累计通电时间 · 今日使用 · 14 天每日记录 |
 | **自检** | 短时和扩展 SMART 自检，可查看进度和历史结果 |
-| **桌面** | 托盘 / 菜单栏温度 · 始终置顶的浮动小组件 · 开机启动 · 自定义磁盘名称 |
-| **Windows** | 任务栏中的温度 · 文件资源管理器中驱动器上的健康标记 |
+| **桌面** | 托盘 / 菜单栏显示最热、默认或全部磁盘的温度 · 始终置顶、可显示一块或多块磁盘的浮动小组件 · 开机启动 · 自定义磁盘名称 |
+| **Windows** | 任务栏中的温度 · 文件资源管理器中驱动器上的健康标记和磁盘类型图标 |
 | **Linux** | GNOME Shell 面板扩展 · 分区图（文件系统、LUKS、挂载点、使用率） · btrfs 设备错误和 scrub 状态 · `dg-top` 按进程显示实时 I/O |
 | **通用** | 19 种语言，支持从右到左的文字 · 浅色和深色主题 · 经过签名的自动更新 |
 
@@ -225,6 +228,35 @@ sudo systemctl restart disk-guardian  # 使 /etc/diskguardian/collector.conf 的
 硬件 RAID 控制卡（megaraid 等）后面的单块磁盘，以及 32 位 ARM Linux。GNOME 面板扩展需要 GNOME 45 或更新版本；其他桌面环境可使用托盘图标和浮动小组件。
 </details>
 
+<a id="changelog"></a>
+## 更新日志
+
+### 1.5.2
+
+- **性能页面**：通过两张实时图表显示读写速度和磁盘活动，并提供累计和平均读取 / 写入数据量，以及当前、平均和最大传输速率。
+- **高级警报**：事件与操作的对照表。可为每个事件（预计故障、健康度低于阈值、警告或危险温度、新的磁盘错误、可用空间不足、
+  自检完成、磁盘连接或断开）选择通知、声音和 / 或电子邮件，并设置问题持续时是否重复提醒。
+- **邮件警报**：支持任意 SMTP 服务器、多个收件人以及抄送和密送，提供测试按钮和可选的每日状态邮件。密码仅加密保存在本机。
+- **温度阈值来自磁盘本身**：默认按每块磁盘自身报告的警告和危险温度判断；未报告阈值的磁盘使用按类型设置的阈值。
+- **托盘**：新增“全部磁盘”模式，同时显示所有磁盘的温度；托盘图标经过重新绘制，在任何尺寸下都清晰可读。
+- **浮动小组件**：可选择一块或多块磁盘，每块都显示健康度、温度和实时读写速度。
+- **文件资源管理器**：每个驱动器都有自己的图标：系统盘、内置磁盘、USB 外置磁盘、U 盘或 SAS 磁盘。
+- 全新应用图标。
+- **修复**：从应用内开始的更新有时无法安装。
+
+### 1.5.1
+
+- **Windows**：几秒内即可识别磁盘，不再需要 30–40 秒。
+- **Windows**：Intel RST / VMD 控制器后的 NVMe 磁盘改为通过 Windows 存储驱动读取，不再显示为“休眠”。
+- 主窗口重新设计，新增仪表板视图和浅色 / 深色 / 自动主题。
+
+### 1.5.0
+
+- 首个公开版本：为 Windows（x64、x86、ARM64）、macOS（Apple silicon、Intel）和 Linux（deb、rpm、AppImage；x64 和 ARM64）
+  上的每块磁盘提供 SMART 健康评分、实时温度、警报和自检，支持 19 种语言和经过签名的自动更新。
+
+每个版本的完整说明请见[发布页面](https://github.com/astatinestudio/disk-guardian/releases)。
+
 ## 参与贡献
 
 欢迎在 [Issues](https://github.com/astatinestudio/disk-guardian/issues) 中报告问题和提出建议，也欢迎提交 Pull Request：
@@ -246,5 +278,5 @@ sudo systemctl restart disk-guardian  # 使 /etc/diskguardian/collector.conf 的
 ---
 
 <div align="center">
-<sub>由 <b>Reza Ardi</b> 开发 · 创建于 2026 年 11 月 15 日 · 最后更新于 2026 年 11 月 27 日<br>以 <a href="../../LICENSE">GNU GPL v3 许可证</a>发布</sub>
+<sub>由 <b>Reza Ardi</b> 开发 · 创建于 2026 年 11 月 15 日 · 最后更新于 2026 年 12 月 8 日<br>以 <a href="../../LICENSE">GNU GPL v3 许可证</a>发布</sub>
 </div>

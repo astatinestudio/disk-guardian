@@ -5,7 +5,7 @@
 # Disk Guardian
 
 **Know your disks before they fail.**<br>
-SMART health, live temperature and early warnings for every drive, on Windows, macOS and Linux.
+SMART health, live temperature, real-time performance and early warnings for every drive, on Windows, macOS and Linux.
 
 [![Release](https://img.shields.io/github/v/release/astatinestudio/disk-guardian?style=flat-square&label=release&color=2f6feb)](https://github.com/astatinestudio/disk-guardian/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/astatinestudio/disk-guardian/total?style=flat-square&label=downloads&color=2f6feb)](https://github.com/astatinestudio/disk-guardian/releases)
@@ -13,7 +13,7 @@ SMART health, live temperature and early warnings for every drive, on Windows, m
 [![License](https://img.shields.io/github/license/astatinestudio/disk-guardian?style=flat-square&color=0cf)](LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20·%20macOS%20·%20Linux-555?style=flat-square)](#download)
 
-[Download](#download) · [Features](#features) · [How it works](#how-it-works) · [FAQ](#faq) · [Development](docs/DEVELOPMENT.md)
+[Download](#download) · [Features](#features) · [How it works](#how-it-works) · [FAQ](#faq) · [Changelog](#changelog) · [Development](docs/DEVELOPMENT.md)
 
 <sub>English · [简体中文](docs/readme/README_zh.md) · [Русский](docs/readme/README_ru.md) · [فارسی](docs/readme/README_fa.md)</sub>
 
@@ -26,7 +26,8 @@ SMART health, live temperature and early warnings for every drive, on Windows, m
 Disks rarely fail without a hint. Reallocated sectors, rising error counters, worn-out flash or a drive that
 keeps running hot usually show up in the drive's own SMART data weeks before something breaks.
 **Disk Guardian** reads that data for every disk in your computer and turns it into a single health score
-with a plain-language explanation. It watches the temperature live and tells you when something changes.
+with a plain-language explanation. It watches the temperature and the disk activity live and tells you, by
+notification, sound or e-mail, when something changes.
 
 It is free and open source (GPL-3.0), and runs on Windows 10/11 (x64, ARM64, x86), macOS 10.15+ and practically every Linux distribution.
 
@@ -48,8 +49,8 @@ Updated every few seconds, with a 24-hour chart. Sleeping hard disks are never w
 </td>
 <td width="33%" valign="top">
 
-**Early warnings**<br>
-Notifications when a disk runs too hot (thresholds per drive type) or when its health gets worse.
+**Early warnings, your way**<br>
+Pick a notification, a sound or an e-mail for each event: a failing disk, low health, high temperature, new errors, low free space and more.
 
 </td>
 </tr>
@@ -57,13 +58,13 @@ Notifications when a disk runs too hot (thresholds per drive type) or when its h
 <td valign="top">
 
 **The full picture**<br>
-Complete SMART attribute table, NVMe health log, SAS counters, power-on hours and data written.
+Complete SMART attribute table, NVMe health log, SAS counters, power-on hours and live read / write speed with charts.
 
 </td>
 <td valign="top">
 
 **Where you already look**<br>
-Temperature in the tray or menu bar, a floating widget, the Windows taskbar and a GNOME panel extension.
+Temperature of one or every disk in the tray or menu bar, a floating widget for one or several disks, the Windows taskbar and a GNOME panel extension.
 
 </td>
 <td valign="top">
@@ -80,11 +81,14 @@ Read-only access to your disks, no accounts, no ads and no telemetry. The app it
 | Area | What you get |
 |---|---|
 | **Monitoring** | Health score · SMART attributes · NVMe health log · SAS counters · bad and pending sectors · CRC errors · SSD wear · data written / read |
-| **Temperature** | Live readings · 24-hour chart with min / max · per-type warning and critical thresholds · °C or °F |
+| **Temperature** | Live readings · 24-hour chart with min / max · warning and critical limits reported by each disk, or set per drive type · °C or °F |
+| **Performance** | Real-time read and write speed · disk activity % · activity and transfer-rate charts · total and average data read / written · current, average and maximum transfer rate |
+| **Alerts** | Notification, sound and / or e-mail per event: failure expected · health below a limit · warning or critical temperature · new disk errors · low free space · self-test finished · disk connected or disconnected · repeat while it lasts |
+| **E-mail** | Any SMTP server (STARTTLS, SSL or none) · several recipients, CC and BCC · test e-mail · daily status e-mail · the password stays encrypted on your computer |
 | **Usage** | Total power-on time · today's usage · 14-day daily history |
 | **Self-tests** | Short and extended SMART tests with progress and result history |
-| **Desktop** | Tray / menu-bar temperature · always-on-top floating widget · start at login · custom disk names |
-| **Windows** | Temperatures inside the taskbar · health badges on drives in File Explorer |
+| **Desktop** | Tray / menu-bar temperature of the hottest, the default or every disk · always-on-top floating widget with one or several disks · start at login · custom disk names |
+| **Windows** | Temperatures inside the taskbar · health badges and disk-type pictures on drives in File Explorer |
 | **Linux** | GNOME Shell panel extension · partition map (filesystem, LUKS, mount point, usage) · btrfs device errors and scrub status · `dg-top` live I/O per process |
 | **Everywhere** | 19 languages with right-to-left support · light and dark themes · signed automatic updates |
 
@@ -229,6 +233,41 @@ Individual disks behind hardware RAID controllers (megaraid and similar), and 32
 The GNOME panel extension needs GNOME 45 or newer; other desktops use the tray icon and the floating widget.
 </details>
 
+## Changelog
+
+### 1.5.2
+
+- **Performance page**: real-time read / write speed and disk activity with two live charts, plus total and average
+  data read and written, and the current, average and maximum transfer rate.
+- **Advanced alerts**: a table of events and actions. For each event (failure expected, health below a limit, warning
+  or critical temperature, new disk errors, low free space, self-test finished, disk connected or disconnected) choose
+  a notification, a sound and / or an e-mail, and whether to repeat it while it lasts.
+- **E-mail alerts**: any SMTP server, several recipients with CC and BCC, a test button and an optional daily status
+  e-mail. The password is stored encrypted on this computer only.
+- **Temperature limits from the disk**: by default each disk is judged by the warning and critical temperatures
+  it reports itself; the per-type limits are used for disks that report none.
+- **Tray**: a new "All disks" mode shows every disk's temperature at once, and the tray icon was redrawn to be readable
+  at every size.
+- **Floating widget**: pick one or several disks to show, each with its health, temperature and live read / write speed.
+- **File Explorer**: drives get their own picture: system disk, internal disk, external USB disk, USB stick or SAS drive.
+- New app icon.
+- **Fixed**: an update started from the app sometimes did not install.
+
+### 1.5.1
+
+- **Windows**: disks are found within seconds instead of 30–40 s.
+- **Windows**: NVMe drives behind Intel RST / VMD controllers are read through the Windows storage driver instead of
+  showing as "Standby".
+- Redesigned main window with a dashboard view and a light / dark / automatic theme.
+
+### 1.5.0
+
+- First public release: SMART health score, live temperature, alerts and self-tests for every disk on Windows
+  (x64, x86, ARM64), macOS (Apple silicon, Intel) and Linux (deb, rpm, AppImage; x64 and ARM64), in 19 languages,
+  with signed automatic updates.
+
+Full notes for every version are on the [releases page](https://github.com/astatinestudio/disk-guardian/releases).
+
 ## Contributing
 
 Bug reports and ideas are welcome in [Issues](https://github.com/astatinestudio/disk-guardian/issues).
@@ -251,5 +290,5 @@ from native speakers are especially welcome. `node desktop/scripts/check-locales
 ---
 
 <div align="center">
-<sub>Created by <b>Reza Ardi</b> · created November 15, 2026 · last updated November 27, 2026<br>Released under the <a href="LICENSE">GNU General Public License v3.0</a></sub>
+<sub>Created by <b>Reza Ardi</b> · created November 15, 2026 · last updated December 8, 2026<br>Released under the <a href="LICENSE">GNU General Public License v3.0</a></sub>
 </div>

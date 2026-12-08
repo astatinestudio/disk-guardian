@@ -70,8 +70,10 @@ async function install() {
         await invoke('install_update');
     } catch (e) {
         upd.progress = null;
-        upd.error = String(e);
-        toast(_('Update failed: {e}', {e: String(e)}), 'warn');
+        // "No" in the Windows administrator prompt
+        const msg = String(e) === 'cancelled' ? _('The update needs administrator permission. Try again and choose Yes.') : _('Update failed: {e}', {e: String(e)});
+        upd.error = msg;
+        toast(msg, 'warn');
     }
     refresh();
 }

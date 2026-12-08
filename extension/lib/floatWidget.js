@@ -12,7 +12,7 @@ import {
 
 const REBUILD_KEYS = new Set([
     'default-disk', 'float-compact', 'float-expanded', 'disk-aliases', 'temp-unit', 'language',
-    'temp-warn-hdd', 'temp-crit-hdd', 'temp-warn-ssd', 'temp-crit-ssd', 'temp-warn-nvme', 'temp-crit-nvme',
+    'temp-warn-hdd', 'temp-crit-hdd', 'temp-warn-ssd', 'temp-crit-ssd', 'temp-warn-nvme', 'temp-crit-nvme', 'temp-from-disk',
 ]);
 
 export class FloatingWidget {

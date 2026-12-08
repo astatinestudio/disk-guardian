@@ -7,12 +7,14 @@ import {featureGroups, specSections, powerStates} from './specs.js';
 import {getLanguageTag} from '../lib/i18n.js';
 import {ABOUT, ABOUT_DESCRIPTION, aboutDate} from '../lib/about.js';
 import {initUpdates, updatesPage, bindUpdatesPage, refresh as refreshUpdates} from './updates.js';
+import {startPerf, perfBody, perfId} from './perf.js';
+import {EVENTS, ACTIONS, alertOn, emailReady, checkAlerts, initAlerts, testAlert, sendTestMail} from './alerts.js';
 
 const SEVERITY_ICON = {critical: 'error', warning: 'warning', info: 'info'};
 const ATTR_STATUS = {ok: 'OK', warn: 'Watch', failing: 'Failing', info: 'Info'};
 const ATTR_LEVEL = {ok: 'good', warn: 'warning', failing: 'critical', info: 'unknown'};
 const LEVEL_ORDER = {critical: 0, warning: 1, unknown: 2, good: 3};
-const VIEWS = ['dashboard', 'disk', 'smart', 'tests', 'info'];
+const VIEWS = ['dashboard', 'disk', 'smart', 'perf', 'tests', 'info'];
 
 let settings;
 let snap = {status: 'loading', state: null};
@@ -22,6 +24,9 @@ let view = 'dashboard';
 let dashFilter = 'all';
 let featFilter = 'all';
 let serviceBusy = false;
+let emailPwSet = false;
+/** state changed while the window was hidden: render when it is shown */
+let staleView = false;
 
 const $ = sel => document.querySelector(sel);
 const disks = () => snap.state?.disks ?? [];
@@ -67,13 +72,6 @@ function renderStatus() {
 }
 
 function renderNav() {
-    const d = disks().find(x => x.key === selected);
-    for (const b of document.querySelectorAll('#nav [data-view]')) {
-        const on = b.dataset.view === view;
-        b.classList.toggle('on', on);
-        b.setAttribute('aria-current', on ? 'page' : 'false');
-        b.disabled = b.dataset.view !== 'dashboard' && !d;
-    }
     const tb = $('#btn-theme');
     const dark = effectiveDark();
     tb.querySelector('.ico').style.setProperty('--i', `url(/icons/${dark ? 'light-mode' : 'dark-mode'}.svg)`);
@@ -251,10 +249,35 @@ function dashboardView() {
 // ------------------------------------------------------------------ one disk: shared head
 
 function switcher(d) {
-    return `<div class="switcher" role="tablist" aria-label="${esc(_('Disks'))}">${shownDisks().map(x => `
-      <button role="tab" class="sw ${x.key === d.key ? 'on' : ''}" aria-selected="${x.key === d.key}" data-disk="${esc(x.key)}">
-        <span class="sw-dot lvl-${lvl(x.health?.level)}">${icon(kindIcon(x))}</span><bdi>${esc(displayName(settings, x))}</bdi><b>${esc(scoreText(x))}</b>
-      </button>`).join('')}</div>`;
+    return `<nav class="switcher" aria-label="${esc(_('Disks'))}">
+      <h2 class="side-title">${esc(_('Disks'))}<span>${esc(fmt.num(shownDisks().length))}</span></h2>${shownDisks().map(x => `
+      <button class="sw ${x.key === d.key ? 'on' : ''}" aria-current="${x.key === d.key ? 'page' : 'false'}" data-disk="${esc(x.key)}">
+        <span class="sw-row">
+          <span class="sw-dot lvl-${lvl(x.health?.level)}">${icon(kindIcon(x))}</span>
+          <span class="sw-text"><bdi>${esc(displayName(settings, x))}</bdi><small>${[fmt.kindLabel(x), x.capacity ? fmt.bytes(x.capacity) : null, x.drive_letters?.join(' ')].filter(Boolean).map(v => `<bdi>${esc(v)}</bdi>`).join(' · ')}</small></span>
+        </span>
+        ${sideStats(x)}
+      </button>`).join('')}</nav>`;
+}
+
+/** Health and temperature of one disk in the sidebar, each tinted by its own level. */
+function sideStats(x) {
+    const score = x.health?.score;
+    const [tt, tl] = tempText(settings, x);
+    const tLvl = tl === 'ok' ? 'good' : tl === 'unknown' ? 'none' : lvl(tl);
+    return `<span class="sw-stats">
+      <span class="sw-stat s-${lvl(x.health?.level)}"><small>${esc(_('Health'))}</small>
+        <span class="sw-meter"><i style="inline-size:${typeof score === 'number' ? Math.max(4, Math.min(100, score)) : 0}%"></i><b>${typeof score === 'number' ? esc(pct(score)) : '—'}</b></span></span>
+      <span class="sw-stat s-${tLvl}"><small>${esc(_('Temperature'))}</small><span class="sw-meter temp"><b>${esc(tt)}</b></span></span>
+    </span>`;
+}
+
+/** The sections of one disk's window: [view, label, icon]. */
+const DISK_TABS = [['disk', 'Overview', null], ['smart', 'SMART', 'lh-heart-symbolic'], ['perf', 'Performance', 'speed'], ['tests', 'Self-tests', 'play'], ['info', 'Information', 'info']];
+
+function diskTabs(d) {
+    return `<div class="tabs" role="tablist" aria-label="${esc(displayName(settings, d))}">${DISK_TABS.map(([v, label, ico]) => `
+      <button role="tab" class="tab ${view === v ? 'on' : ''}" aria-selected="${view === v}" data-tab="${v}">${icon(ico ?? kindIcon(d))}<span>${esc(_(label))}</span></button>`).join('')}</div>`;
 }
 
 function diskHead(d) {
@@ -266,6 +289,7 @@ function diskHead(d) {
     ].filter(Boolean);
     return `<section class="page-head">
         <div class="head-title">
+          <button class="back-btn" data-home>${icon('next')}<span>${esc(_('Dashboard'))}</span></button>
           <h1 class="disk-title"><bdi>${esc(displayName(settings, d))}</bdi></h1>
           <div class="chip-row">${badges.map((b, i) => `<span class="badge ${i === 0 ? 'badge-ink' : ''}"><bdi>${esc(b)}</bdi></span>`).join('')}</div>
         </div>
@@ -274,7 +298,7 @@ function diskHead(d) {
           <button class="btn btn-pill" data-rename>${icon('pencil')}${esc(_('Display name'))}</button>
         </div>
       </section>
-      ${shownDisks().length > 1 ? switcher(d) : ''}`;
+      ${diskTabs(d)}`;
 }
 
 // ------------------------------------------------------------------ one disk: overview
@@ -569,7 +593,7 @@ function readTestPanel(d) {
           <span class="muted bidi-auto">${esc(fmt.bytes(rt.done))} / ${esc(fmt.bytes(rt.total))}${rt.avg_mbps ? ` · ${esc(_('{v} MB/s', {v: fmt.num(rt.avg_mbps, 1)}))}` : ''}</span></div>` : ''}
         <div class="btn-row">${rt?.running
             ? `<button class="btn btn-pill" data-req='${esc(JSON.stringify({action: 'readtest_abort', disk: d.key}))}'>${icon('stop')}${esc(_('Stop'))}</button>`
-            : `<button class="btn btn-primary btn-pill" data-req='${esc(JSON.stringify({action: 'readtest', disk: d.key}))}'>${icon('play')}${esc(_('Start read test'))}</button>`}</div>
+            : `<button class="btn btn-primary btn-pill" data-req='${esc(JSON.stringify({action: 'readtest', disk: d.key}))}'>${esc(_('Start read test'))}<span class="btn-dot">${icon('play')}</span></button>`}</div>
         ${rt && !rt.running ? `<div class="kv-grid">
             ${kv(_('Last run'), readTestSummary(d)[0], readTestSummary(d)[2])}
             ${kv(_('Average speed'), rt.avg_mbps ? _('{v} MB/s', {v: fmt.num(rt.avg_mbps, 1)}) : null)}
@@ -663,6 +687,22 @@ function infoView(d) {
     return `${diskHead(d)}<div class="info-top">${passport}${featHtml}</div>${psHtml}<div class="spec-grid">${link && link.rows.length > 6 ? panel(link) : ''}${volPanel}${rest}</div>`;
 }
 
+// ------------------------------------------------------------------ one disk: performance
+
+function perfView(d) {
+    return `${diskHead(d)}<div class="perf-body" id="perf-body">${perfBody(d)}</div>`;
+}
+
+/** Every second: re-draw the live numbers and charts (only that part of the page). */
+function perfTick() {
+    if (view !== 'perf')
+        return;
+    const el = document.getElementById('perf-body');
+    const d = disks().find(x => x.key === selected);
+    if (el && d)
+        el.innerHTML = perfBody(d);
+}
+
 // ------------------------------------------------------------------ view switch
 
 function renderView() {
@@ -670,24 +710,105 @@ function renderView() {
     const d = disks().find(x => x.key === selected);
     if (view !== 'dashboard' && !d)
         view = 'dashboard';
-    const html = view === 'dashboard' ? dashboardView()
+    let html = view === 'dashboard' ? dashboardView()
         : view === 'smart' ? smartView(d)
+            : view === 'perf' ? perfView(d)
             : view === 'tests' ? testsView(d)
                 : view === 'info' ? infoView(d) : diskView(d);
-    const scroll = el.dataset.v === `${view}:${selected}` ? el.scrollTop : 0;
-    const swLeft = el.querySelector('.switcher')?.scrollLeft ?? 0;
+    // one disk's window: the disk list as a sidebar beside its sections
+    if (view !== 'dashboard')
+        html = `<div class="disk-layout${shownDisks().length > 1 ? '' : ' single'}">${shownDisks().length > 1 ? `<aside class="disk-side">${switcher(d)}</aside>` : ''}<div class="disk-main">${html}</div></div>`;
+    const fresh = el.dataset.v !== `${view}:${selected}`;
+    const fromHome = !el.dataset.v || el.dataset.v.startsWith('dashboard:');
+    const scroll = fresh ? 0 : el.scrollTop;
+    const swPos = [el.querySelector('.switcher')?.scrollLeft ?? 0, el.querySelector('.switcher')?.scrollTop ?? 0];
     el.innerHTML = `<div class="view-in view-${view}">${html}</div>`;
     el.dataset.v = `${view}:${selected}`;
     el.scrollTop = scroll;
+    if (fresh)
+        playEnter(el.firstElementChild, view !== 'dashboard' && fromHome);
     // keep the disk switcher where it was and bring the selected disk into sight
     const sw = el.querySelector('.switcher'), on = sw?.querySelector('.sw.on');
     if (sw && on) {
-        sw.scrollLeft = swLeft;
+        [sw.scrollLeft, sw.scrollTop] = swPos;
         const r = on.getBoundingClientRect(), s = sw.getBoundingClientRect();
         if (r.left < s.left || r.right > s.right)
             sw.scrollLeft += r.left - s.left - (s.width - r.width) / 2;
+        if (r.top < s.top || r.bottom > s.bottom)
+            sw.scrollTop += r.top - s.top - (s.height - r.height) / 2;
     }
     renderNav();
+}
+
+// ------------------------------------------------------------------ motion
+
+const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const ENTER_PARTS = '.page-head, .tabs, .filters, .dcard, .card, .chart, .bento > *, .smart-top > *, .tests-top > *, .info-top > *, .spec-grid > *, .running-card';
+
+/** Staggers the parts of a page that was just opened; a refresh of the same page stays still. */
+function playEnter(root, fromHome) {
+    if (!root || calm())
+        return;
+    root.classList.add('enter');
+    root.classList.toggle('from-home', fromHome);
+    // moving between a disk's sections (or disks) animates only the section itself:
+    // the sidebar, the disk's name and the section tabs stay still
+    const partial = !!root.querySelector('.disk-layout') && !fromHome;
+    if (partial)
+        root.querySelectorAll('.disk-side, .page-head, .tabs').forEach(e => e.classList.add('still'));
+    let n = 0;
+    for (const e of root.querySelectorAll(ENTER_PARTS)) {
+        if (e.parentElement.closest('.anim') || e.closest('.still'))
+            continue;
+        e.classList.add('anim');
+        e.style.setProperty('--n', Math.min(n++, 14));
+    }
+    root.querySelectorAll('.disk-side .sw').forEach((e, i) => e.style.setProperty('--n', Math.min(i, 12)));
+    root.querySelectorAll('.wbars').forEach(b => b.querySelectorAll('.wtrack i').forEach((e, i) => e.style.setProperty('--c', i)));
+    root.querySelectorAll('.hcells').forEach(r => r.querySelectorAll('.hc').forEach((e, i) => e.style.setProperty('--c', i % 14)));
+    root.querySelectorAll('.score-big, .dcard-score, .life-value, .live-temp, .stat-value').forEach(e => e.closest('.still') || countUp(e));
+}
+
+const DIGITS = {'۰': 0, '۱': 1, '۲': 2, '۳': 3, '۴': 4, '۵': 5, '۶': 6, '۷': 7, '۸': 8, '۹': 9, '٠': 0, '١': 1, '٢': 2, '٣': 3, '٤': 4, '٥': 5, '٦': 6, '٧': 7, '٨': 8, '٩': 9};
+
+/** Counts the first whole number in an element's text up from zero, keeping the rest of the text. */
+function countUp(el) {
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walk.nextNode()) && !/[\d۰-۹٠-٩]/.test(node.nodeValue));
+    if (!node)
+        return;
+    const text = node.nodeValue;
+    const m = text.match(/[\d۰-۹٠-٩][\d۰-۹٠-٩,٬]*/);
+    const target = Number(m[0].replace(/[,٬]/g, '').replace(/[۰-۹٠-٩]/g, c => DIGITS[c]));
+    if (!Number.isFinite(target) || target < 2)
+        return;
+    const t0 = performance.now(), dur = Math.min(1100, 500 + target * 6);
+    const step = now => {
+        if (!node.isConnected)
+            return;
+        const k = Math.min(1, (now - t0) / dur);
+        const v = Math.round(target * (1 - (1 - k) ** 3));
+        node.nodeValue = text.slice(0, m.index) + fmt.num(v) + text.slice(m.index + m[0].length);
+        if (k < 1)
+            requestAnimationFrame(step);
+        else
+            node.nodeValue = text;
+    };
+    requestAnimationFrame(step);
+}
+
+/** Switches the theme with a circle that spreads from the theme button. */
+function themeSwitch(btn, swap) {
+    if (!document.startViewTransition || calm())
+        return swap();
+    const r = btn.getBoundingClientRect();
+    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    const end = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+    const t = document.startViewTransition(swap);
+    t.ready.then(() => document.documentElement.animate(
+        {clipPath: [`circle(0 at ${x}px ${y}px)`, `circle(${end}px at ${x}px ${y}px)`]},
+        {duration: 600, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', pseudoElement: '::view-transition-new(root)'})).catch(() => {});
 }
 
 function openDisk(key, v = 'disk') {
@@ -701,7 +822,7 @@ function openDisk(key, v = 'disk') {
 let settingsPage = 'general';
 
 /** Rows that only make sense when another switch is on: [row key, required key]. */
-const DEPENDS = [['tray-mode', 'tray-enabled'], ['float-opacity', 'float-enabled'], ['float-locked', 'float-enabled']];
+const DEPENDS = [['tray-mode', 'tray-enabled'], ['float-opacity', 'float-enabled'], ['float-locked', 'float-enabled'], ['float-disks', 'float-enabled']];
 
 function syncSettingsDeps(dlg) {
     for (const [key, need] of DEPENDS)
@@ -738,7 +859,7 @@ function renderSettings() {
         ['tray', 'tray', os === 'macos' ? _('Menu bar') : _('Tray icon'), `
           ${group('', `
             ${row('tray-enabled', _('Show temperature in the tray'), sw('tray-enabled'), linux ? _('GNOME shows temperatures in the top panel through the Disk Guardian extension.') : '')}
-            ${row('tray-mode', _('Show'), seg('tray-mode', [['max', _('Hottest disk')], ['default', _('Default disk')]]))}`)}`],
+            ${row('tray-mode', _('Show'), seg('tray-mode', [['max', _('Hottest disk')], ['default', _('Default disk')], ['all', _('All disks')]]))}`)}`],
         ...(os === 'windows' ? [['taskbar', 'taskbar', _('Taskbar'), `
           ${group('', row('taskbar-enabled', _('Show in the taskbar'), sw('taskbar-enabled'), _('Temperatures next to the clock, inside the Windows taskbar.')))}`],
           ['explorer', 'shield', _('File Explorer'), `
@@ -747,12 +868,28 @@ function renderSettings() {
           ${group('', `
             ${row('float-enabled', _('Show floating widget'), sw('float-enabled'))}
             ${row('float-opacity', _('Opacity'), `<div class="range"><input type="range" min="40" max="100" data-key="float-opacity" value="${esc(opacity)}" style="--p:${(opacity - 40) / 60 * 100}%"><output>${esc(pct(opacity))}</output></div>`)}
-            ${row('float-locked', _('Lock position'), sw('float-locked'))}`)}`],
-        ['alerts', 'lh-thermometer-symbolic', _('Temperature alerts'), `
-          <div class="set-group"><div class="set-card"><div class="thresholds">
+            ${row('float-locked', _('Lock position'), sw('float-locked'))}`)}
+          ${disks().length ? `<div class="set-group" data-row="float-disks"><h4>${esc(_('Disks in the widget'))}</h4><div class="set-card">
+            ${disks().map(d => `<div class="set-row limit-row">${icon(kindIcon(d), 'disk-ico')}
+              <div><b>${esc(displayName(settings, d))}</b><small>${esc([deviceName(d), d.capacity ? fmt.bytes(d.capacity) : ''].filter(Boolean).join(' · '))}</small></div>
+              <label class="chk"><input type="checkbox" data-fdisk="${esc(d.key)}" ${(s['float-disks'] ?? []).includes(d.key) ? 'checked' : ''}><i></i></label></div>`).join('')}
+          </div><p class="set-note">${esc(_('Pick one disk or several. With none picked, the widget shows the default disk.'))}</p></div>` : ''}`],
+        ['alerts', 'bell', _('Alerts'), alertsPage(group, row, sel)],
+        ['email', 'mail', _('E-mail'), emailPage(group, row, sw, seg)],
+        ['temps', 'lh-thermometer-symbolic', _('Temperature limits'), `
+          ${group('', row('temp-from-disk', _('Use the limits each disk reports'), sw('temp-from-disk'),
+            _('Most disks report the temperatures they are made for (recommended).')))}
+          <div class="set-group"><h4>${esc(s['temp-from-disk'] ? _('For disks that report no limits') : _('Limits per disk type'))}</h4><div class="set-card"><div class="thresholds">
             <span></span><span class="th th-warn">${esc(_('Warning'))}</span><span class="th th-crit">${esc(_('Critical'))}</span>
             ${['hdd', 'ssd', 'nvme'].map(k => `<span class="kind">${icon(k)}${esc(fmt.kindLabel({kind: k}))}</span>${num(`temp-warn-${k}`)}${num(`temp-crit-${k}`)}`).join('')}
-          </div></div></div>`],
+          </div></div></div>
+          ${disks().length ? group(_('Limits in use'), disks().map(d => {
+              const [w, c] = fmt.tempThresholds(settings, d);
+              const own = s['temp-from-disk'] && fmt.diskTempLimits(d).some(Boolean);
+              return `<div class="set-row limit-row">${icon(kindIcon(d), 'disk-ico')}
+                <div><b>${esc(displayName(settings, d))}</b><small>${esc(own ? _('Reported by the disk') : _('By disk type'))}</small></div>
+                <span class="lim lim-warn">${esc(fmt.temp(w, unit(), true))}</span><span class="lim lim-crit">${esc(fmt.temp(c, unit(), true))}</span></div>`;
+          }).join('')) : ''}`],
         ['disks', 'hdd', _('Disks'), disks().length ? group('', disks().map(d => `<div class="set-row disk-row">
               ${icon(kindIcon(d), 'disk-ico')}
               <div><b>${esc(d.model || d.name)}</b><small>${esc([deviceName(d), fmt.bytes(d.capacity), d.serial].filter(Boolean).join(' · '))}</small></div>
@@ -779,6 +916,7 @@ function renderSettings() {
         settingsPage = 'general';
     const title = pages.find(p => p[0] === settingsPage)[2];
 
+    const keepScroll = dlg.open ? dlg.querySelector('.set-pages')?.scrollTop ?? 0 : 0;
     dlg.innerHTML = `<form method="dialog" class="settings">
       <nav class="set-nav">
         <h2>${esc(_('Settings'))}</h2>
@@ -813,8 +951,14 @@ function renderSettings() {
                     p.classList.toggle('on', p.querySelector('input').checked);
             }
             saveSettings({[k]: v});
+            // the limits in use follow these
+            if (k === 'temp-from-disk' || k.startsWith('temp-warn-') || k.startsWith('temp-crit-'))
+                setTimeout(renderSettings, 0);
+            if (k.startsWith('email-'))
+                syncEmailState(dlg);
         });
     }
+    bindAlertSettings(dlg);
     const range = dlg.querySelector('input[type="range"]');
     range?.addEventListener('input', () => {
         range.style.setProperty('--p', `${(range.value - 40) / 60 * 100}%`);
@@ -842,11 +986,137 @@ function renderSettings() {
     }
     bindUpdatesPage();
     syncSettingsDeps(dlg);
+    dlg.querySelector('.set-pages').scrollTop = keepScroll;
 }
 
-function openSettings(page = null) {
+// ------------------------------------------------------------------ settings: alerts + e-mail
+
+const EVENT_LABEL = {
+    'failure': ['Failure expected', 'The disk reports that it is failing'],
+    'health-warn': ['Health below', null, 'alert-health-warn'],
+    'health-crit': ['Health below', null, 'alert-health-crit'],
+    'temp-warn': ['Temperature above the warning limit', null],
+    'temp-crit': ['Temperature above the critical limit', null],
+    'errors': ['New disk errors', 'More bad sectors, CRC or media errors'],
+    'space': ['Free space below', 'Any drive or partition of the disk', 'alert-space'],
+    'test': ['Test finished', 'Self-test or read test'],
+    'added': ['Disk connected', null],
+    'removed': ['Disk disconnected', null],
+};
+const ACTION_LABEL = {notify: 'Notification', sound: 'Sound', email: 'E-mail'};
+
+function alertsPage(group, row, sel) {
+    const s = settings.o;
+    const pctIn = key => `<span class="num-in pct-in"><input type="number" min="1" max="99" data-key="${key}" value="${esc(s[key])}"><i>%</i></span>`;
+    const lvlDot = ev => (ev.endsWith('-crit') || ev === 'failure' ? 'crit' : ev.endsWith('-warn') ? 'warn' : '');
+    const head = ACTIONS.map(a => `<th>${esc(_(ACTION_LABEL[a]))}</th>`).join('');
+    const rows = EVENTS.map(([ev]) => {
+        const [label, sub, key] = EVENT_LABEL[ev];
+        return `<tr><td><div class="ev"><i class="ev-dot ${lvlDot(ev)}"></i><span><b>${esc(_(label))}</b>${key ? pctIn(key) : ''}${sub ? `<small>${esc(_(sub))}</small>` : ''}</span></div></td>
+          ${ACTIONS.map(a => `<td><label class="chk" title="${esc(_(ACTION_LABEL[a]))}"><input type="checkbox" data-alert="${ev}:${a}" ${alertOn(settings, ev, a) ? 'checked' : ''}><i></i></label></td>`).join('')}</tr>`;
+    }).join('');
+    return `
+      <div class="set-group"><div class="set-card"><table class="alert-table">
+        <thead><tr><th>${esc(_('When'))}</th>${head}</tr></thead><tbody>${rows}</tbody></table></div>
+        <p class="set-note" data-email-hint ${emailReady(settings) ? 'hidden' : ''}>${esc(_('E-mails are sent once the e-mail settings are filled in.'))}
+          <button type="button" class="link-btn" data-goto="email">${esc(_('E-mail'))}</button></p></div>
+      ${group('', `
+        ${row('alert-repeat', _('Alert again while it lasts'), sel('alert-repeat', [['0', _('Never')], ['1', _('Every hour')], ['6', _('Every 6 hours')], ['24', _('Every day')]]))}
+        <div class="set-row"><div><b>${esc(_('Try it'))}</b><small>${esc(_('Shows a notification or plays the alert sound now.'))}</small></div>
+          <div class="btn-row"><button type="button" class="btn btn-pill" data-test="notify">${icon('bell')}${esc(_('Notification'))}</button>
+          <button type="button" class="btn btn-pill" data-test="sound">${icon('play')}${esc(_('Sound'))}</button></div></div>`)}`;
+}
+
+function emailPage(group, row, sw, seg) {
+    const s = settings.o;
+    const txt = (key, type = 'text', ph = '') => `<input type="${type}" class="text-in" dir="ltr" spellcheck="false" data-key="${key}" value="${esc(s[key] ?? '')}" placeholder="${esc(ph)}">`;
+    return `
+      ${group('', row('email-enabled', _('Send e-mail alerts'), sw('email-enabled'), _('Alerts with an e-mail tick in the Alerts table are sent to you.')))}
+      ${group(_('Server'), `
+        ${row('email-server', _('SMTP server'), txt('email-server', 'text', 'smtp.gmail.com'))}
+        ${row('email-port', _('Port'), `<input type="number" class="text-in port-in" dir="ltr" min="1" max="65535" data-key="email-port" value="${esc(s['email-port'] ?? 587)}">`)}
+        ${row('email-security', _('Encryption'), seg('email-security', [['starttls', 'STARTTLS'], ['ssl', 'SSL/TLS'], ['none', _('None')]], 'starttls'))}
+        ${row('email-user', _('Username'), txt('email-user', 'text', 'name@example.com'), _('Leave empty if the server needs no sign-in.'))}
+        ${row('email-password', _('Password'), `<input type="password" class="text-in" dir="ltr" data-secret autocomplete="new-password" placeholder="${emailPwSet ? '••••••••' : ''}">`,
+            _('Gmail and Outlook need an app password, not your usual one. It is kept only on this computer.'))}`)}
+      ${group(_('Message'), `
+        ${row('email-name', _('Sender name'), txt('email-name', 'text', 'Disk Guardian'))}
+        ${row('email-from', _('Sender e-mail'), txt('email-from', 'email', 'name@example.com'), _('Empty: the username.'))}
+        ${row('email-to', _('Recipient e-mail'), txt('email-to', 'text', 'name@example.com'), _('Separate several addresses with commas.'))}
+        ${row('email-cc', _('CC (carbon copy)'), txt('email-cc'))}
+        ${row('email-bcc', _('BCC (blind carbon copy)'), txt('email-bcc'))}`)}
+      ${group('', `
+        ${row('email-daily', _('Daily status e-mail'), sw('email-daily'), _('The health of every disk, once a day.'))}
+        ${row('email-daily-time', _('At'), `<input type="time" class="text-in time-in" dir="ltr" data-key="email-daily-time" value="${esc(s['email-daily-time'] || '12:00')}">`)}`)}
+      <div class="set-group"><div class="btn-row"><button type="button" class="btn btn-primary btn-pill" data-test="email">${icon('mail')}${esc(_('Send test e-mail'))}</button>
+        <span class="mail-result" data-mail-result></span></div></div>`;
+}
+
+function syncEmailState(dlg) {
+    const hint = dlg.querySelector('[data-email-hint]');
+    if (hint)
+        hint.hidden = emailReady(settings);
+    dlg.querySelector('[data-row="email-daily-time"]')?.classList.toggle('off', !settings.o['email-daily']);
+}
+
+function bindAlertSettings(dlg) {
+    for (const el of dlg.querySelectorAll('[data-fdisk]')) {
+        el.addEventListener('change', () => {
+            const keys = [...dlg.querySelectorAll('[data-fdisk]')].filter(c => c.checked).map(c => c.dataset.fdisk);
+            settings.o['float-disks'] = keys;
+            saveSettings({'float-disks': keys});
+        });
+    }
+    for (const el of dlg.querySelectorAll('[data-alert]')) {
+        el.addEventListener('change', () => {
+            const [ev, act] = el.dataset.alert.split(':');
+            const all = {...(settings.o.alerts ?? {})};
+            all[ev] = {...(all[ev] ?? {}), [act]: el.checked};
+            settings.o.alerts = all;
+            saveSettings({alerts: all});
+        });
+    }
+    dlg.querySelector('[data-secret]')?.addEventListener('change', async e => {
+        const el = e.currentTarget;
+        try {
+            await invoke('set_email_password', {password: el.value});
+            emailPwSet = Boolean(el.value);
+            el.value = '';
+            el.placeholder = emailPwSet ? '••••••••' : '';
+            toast(_('Saved'), 'good');
+        } catch (err) {
+            toast(String(err), 'warn');
+        }
+    });
+    for (const b of dlg.querySelectorAll('[data-goto]'))
+        b.addEventListener('click', () => dlg.querySelector(`.set-nav [data-page="${b.dataset.goto}"]`)?.click());
+    for (const b of dlg.querySelectorAll('[data-test]')) {
+        b.addEventListener('click', async () => {
+            const kind = b.dataset.test;
+            if (kind !== 'email')
+                return testAlert(kind).catch(err => toast(String(err), 'warn'));
+            const out = dlg.querySelector('[data-mail-result]');
+            b.disabled = true;
+            out.className = 'mail-result';
+            out.textContent = _('Sending…');
+            try {
+                await sendTestMail(null);
+                out.classList.add('t-good');
+                out.textContent = _('Sent. Check the inbox of {to}.', {to: settings.o['email-to']});
+            } catch (err) {
+                out.classList.add('t-crit');
+                out.textContent = `${_('Could not send')}: ${err}`;
+            }
+            b.disabled = false;
+        });
+    }
+    syncEmailState(dlg);
+}
+
+async function openSettings(page = null) {
     if (page)
         settingsPage = page;
+    emailPwSet = await invoke('email_password_set').catch(() => false);
     renderSettings();
     const dlg = $('#settings-dlg');
     if (!dlg.open)
@@ -858,7 +1128,7 @@ const openUpdates = () => openSettings('updates');
 /** App mark (same drawing as the app icon); colors come from CSS. */
 function brandGlyph() {
     return `<svg viewBox="0 0 256 256" aria-hidden="true"><rect class="bg-body" x="40" y="70" width="176" height="116" rx="26"/>
-      <polyline class="bg-pulse" points="62,122 96,122 112,92 134,152 152,104 166,122 194,122"/><circle class="bg-led" cx="188" cy="160" r="11"/></svg>`;
+      <polyline class="bg-pulse" points="62,122 96,122 112,92 134,152 152,104 166,122 194,122"/><polyline class="bg-pulse bg-run" pathLength="1" points="62,122 96,122 112,92 134,152 152,104 166,122 194,122"/><circle class="bg-led" cx="188" cy="160" r="11"/></svg>`;
 }
 
 // ------------------------------------------------------------------ window frame (custom title bar)
@@ -907,6 +1177,12 @@ async function refreshState() {
     } catch (e) {
         snap = {status: 'error', state: null, error: String(e)};
     }
+    checkAlerts(snap);
+    // the window is hidden while the app is in the tray: draw it when it is shown
+    if (document.visibilityState === 'hidden') {
+        staleView = true;
+        return;
+    }
     renderAll();
 }
 
@@ -919,18 +1195,20 @@ async function testAll() {
 }
 
 function bind() {
-    $('#nav').addEventListener('click', e => {
-        const b = e.target.closest('[data-view]');
-        if (b && !b.disabled) {
-            view = b.dataset.view;
-            renderView();
-        }
-    });
     $('#view').addEventListener('click', async e => {
         const t = e.target;
         const open = t.closest('[data-open]');
         if (open)
             return openDisk(open.dataset.open);
+        const tab = t.closest('[data-tab]');
+        if (tab) {
+            view = tab.dataset.tab;
+            return renderView();
+        }
+        if (t.closest('[data-home]')) {
+            view = 'dashboard';
+            return renderView();
+        }
         const sw = t.closest('[data-disk]');
         if (sw) {
             selected = sw.dataset.disk;
@@ -962,16 +1240,21 @@ function bind() {
             toast(err ?? _('Request sent'), err ? 'warn' : 'good');
         }
     });
-    $('#btn-refresh').addEventListener('click', async () => {
+    $('#btn-refresh').addEventListener('click', async e => {
+        const b = e.currentTarget;
+        b.classList.add('spin');
         const err = await sendRequest({action: 'refresh'});
         toast(err ?? _('Refreshing…'), err ? 'warn' : 'info');
-        refreshState();
+        await refreshState();
+        setTimeout(() => b.classList.remove('spin'), 600);
     });
-    $('#btn-theme').addEventListener('click', () => {
+    $('#btn-theme').addEventListener('click', e => {
         const next = effectiveDark() ? 'light' : 'dark';
-        settings.o.theme = next;
-        applyTheme();
-        renderNav();
+        themeSwitch(e.currentTarget, () => {
+            settings.o.theme = next;
+            applyTheme();
+            renderNav();
+        });
         saveSettings({theme: next});
     });
     $('#btn-settings').addEventListener('click', () => openSettings());
@@ -1006,6 +1289,14 @@ async function init() {
         view = v[1];
     bind();
     initUpdates({settings, platform, openUpdates});
+    initAlerts({settings, platform, disks});
+    startPerf(() => shownDisks().map(perfId), perfTick);
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && staleView) {
+            staleView = false;
+            renderAll();
+        }
+    });
     await refreshState();
     listen('state-changed', refreshState);
     listen('settings-changed', e => {

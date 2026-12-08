@@ -27,6 +27,15 @@ pub struct Shared {
     widget_item: Mutex<Option<CheckMenuItem<Wry>>>,
     /// width of the taskbar widget in logical pixels (set by taskbar.js)
     taskbar_width: Mutex<f64>,
+    /// the tray menu, shared by every tray icon
+    tray_menu: Mutex<Option<Menu<Wry>>>,
+    /// tray-mode "all" (Windows): disk key of each extra tray icon, by its position
+    extra_trays: Mutex<Vec<String>>,
+}
+
+/// Id of the extra tray icon at position `i` (1 = second disk) in tray-mode "all".
+fn extra_tray_id(i: usize) -> String {
+    format!("{TRAY_ID}-{i}")
 }
 
 fn default_settings() -> Value {
@@ -46,6 +55,7 @@ fn default_settings() -> Value {
         "float-expanded": false,
         "float-opacity": 94,
         "float-locked": false,
+        "float-disks": [],
         // Windows: temperatures inside the taskbar, left of the clock
         "taskbar-enabled": cfg!(windows),
         // Windows: health label + badge on the drives in File Explorer ("This PC")
@@ -60,6 +70,29 @@ fn default_settings() -> Value {
         "temp-warn-hdd": 50, "temp-crit-hdd": 58,
         "temp-warn-ssd": 60, "temp-crit-ssd": 70,
         "temp-warn-nvme": 65, "temp-crit-nvme": 78,
+        // warn / crit at the limits the disk reports itself (NVMe WCTEMP / CCTEMP, ATA SCT);
+        // the values above for disks that report none
+        "temp-from-disk": true,
+        // alerts (ui/js/alerts.js): {event: {notify, sound, email}} over its defaults
+        "alerts": {},
+        "alert-health-warn": 50,
+        "alert-health-crit": 25,
+        "alert-space": 10,
+        // hours before an alert that is still true is sent again (0 = once)
+        "alert-repeat": 0,
+        // e-mail (SMTP); the password is stored apart (alerts.rs)
+        "email-enabled": false,
+        "email-server": "",
+        "email-port": 587,
+        "email-security": "starttls",
+        "email-name": "Disk Guardian",
+        "email-from": "",
+        "email-to": "",
+        "email-cc": "",
+        "email-bcc": "",
+        "email-user": "",
+        "email-daily": false,
+        "email-daily-time": "12:00",
     })
 }
 
@@ -158,6 +191,7 @@ fn create_tray(app: &AppHandle) -> tauri::Result<()> {
     }
     let (menu, widget_item) = build_menu(app)?;
     *app.state::<Shared>().widget_item.lock().unwrap() = Some(widget_item);
+    *app.state::<Shared>().tray_menu.lock().unwrap() = Some(menu.clone());
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Disk Guardian")
         .menu(&menu)
@@ -190,16 +224,85 @@ fn create_tray(app: &AppHandle) -> tauri::Result<()> {
 fn rebuild_tray_menu(app: &AppHandle) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         if let Ok((menu, item)) = build_menu(app) {
-            let _ = tray.set_menu(Some(menu));
-            *app.state::<Shared>().widget_item.lock().unwrap() = Some(item);
+            let shared = app.state::<Shared>();
+            for i in 1..=shared.extra_trays.lock().unwrap().len() {
+                if let Some(t) = app.tray_by_id(&extra_tray_id(i)) {
+                    let _ = t.set_menu(Some(menu.clone()));
+                }
+            }
+            let _ = tray.set_menu(Some(menu.clone()));
+            *shared.widget_item.lock().unwrap() = Some(item);
+            *shared.tray_menu.lock().unwrap() = Some(menu);
         }
     }
 }
 
+/// Tray-mode "all" on Windows: one more tray icon for every disk after the first, each with
+/// its own temperature; `wanted` = [(disk key, tooltip, icon)]. Extra icons that are no
+/// longer wanted are removed (`wanted` empty: all of them).
+#[cfg(windows)]
+fn sync_extra_trays(app: &AppHandle, wanted: Vec<(String, String, tauri::image::Image<'static>)>) {
+    let shared = app.state::<Shared>();
+    let mut keys = shared.extra_trays.lock().unwrap();
+    for i in wanted.len() + 1..=keys.len() {
+        let _ = app.remove_tray_by_id(&extra_tray_id(i));
+    }
+    keys.truncate(wanted.len());
+    let menu = shared.tray_menu.lock().unwrap().clone();
+    for (i, (key, tip, img)) in wanted.into_iter().enumerate() {
+        let id = extra_tray_id(i + 1);
+        if let Some(t) = app.tray_by_id(&id) {
+            let _ = t.set_icon(Some(img));
+            let _ = t.set_tooltip(Some(tip));
+        } else {
+            // menu events are handled once, by the main tray icon's handler
+            let mut b = TrayIconBuilder::with_id(&id).icon(img).tooltip(tip).show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                        let app = tray.app_handle();
+                        let i: usize = tray.id().as_ref().rsplit('-').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+                        let key = app.state::<Shared>().extra_trays.lock().unwrap().get(i.wrapping_sub(1)).cloned();
+                        show_main(app, key);
+                    }
+                });
+            if let Some(m) = &menu {
+                b = b.menu(m);
+            }
+            let _ = b.build(app);
+        }
+        if i < keys.len() {
+            keys[i] = key;
+        } else {
+            keys.push(key);
+        }
+    }
+}
+
+/// The temperature limits a disk reports itself (smartctl JSON, as normalize.js reads them),
+/// when they are believable: (warning, critical).
+fn disk_temp_limits(disk: &Value) -> (Option<i64>, Option<i64>) {
+    let js = &disk["raw"];
+    let first = |paths: &[&str]| paths.iter().find_map(|p| js.pointer(p).and_then(Value::as_i64).filter(|v| *v != 0))
+        .filter(|v| (40..=110).contains(v));
+    let warn = first(&["/temperature/op_limit_max", "/ata_sct_status/temperature/op_limit_max", "/nvme_warning_composite_temperature"]);
+    let crit = first(&["/temperature/critical_limit_max", "/temperature/drive_trip", "/ata_sct_status/temperature/limit_max", "/nvme_critical_composite_temperature"]);
+    (warn, crit)
+}
+
+/// Same rule as tempThresholds() in format.js.
 fn temp_level(settings: &Value, disk: &Value, t: i64) -> &'static str {
-    let class = if disk["kind"] == "nvme" { "nvme" } else if disk["media"] == "hdd" { "hdd" } else { "ssd" };
-    let warn = settings[format!("temp-warn-{class}")].as_i64().unwrap_or(60);
-    let crit = settings[format!("temp-crit-{class}")].as_i64().unwrap_or(70);
+    let class = if disk["kind"] == "nvme" || disk["dev_type"] == "nvme" || disk["raw"]["device"]["protocol"] == "NVMe" { "nvme" }
+        else if disk["media"] == "hdd" || disk["windows"]["media"] == "hdd" { "hdd" } else { "ssd" };
+    let mut warn = settings[format!("temp-warn-{class}")].as_i64().unwrap_or(60);
+    let mut crit = settings[format!("temp-crit-{class}")].as_i64().unwrap_or(70);
+    if settings["temp-from-disk"] != false {
+        match disk_temp_limits(disk) {
+            (Some(w), Some(c)) if c > w => (warn, crit) = (w, c),
+            (Some(w), _) => (warn, crit) = (w, crit.max(w + 5)),
+            (None, Some(c)) => (warn, crit) = (warn.min(c - 5), c),
+            _ => {}
+        }
+    }
     if t >= crit { "crit" } else if t >= warn { "warn" } else { "ok" }
 }
 
@@ -219,7 +322,11 @@ fn display_name(settings: &Value, disk: &Value) -> String {
 /// Panel-like summary: hottest disk (or the default disk) in the icon / title,
 /// every disk in the tooltip.
 fn update_tray(app: &AppHandle, state: &Value) {
-    let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        #[cfg(windows)]
+        sync_extra_trays(app, Vec::new());
+        return;
+    };
     let settings = app.state::<Shared>().settings.lock().unwrap().clone();
     let fahrenheit = settings["temp-unit"] == "F";
     let conv = |c: i64| if fahrenheit { (c as f64 * 9.0 / 5.0 + 32.0).round() as i64 } else { c };
@@ -232,13 +339,21 @@ fn update_tray(app: &AppHandle, state: &Value) {
     let mut best: Option<(i64, &'static str)> = None;
     let default_key = settings["default-disk"].as_str().unwrap_or("");
     let by_default = settings["tray-mode"] == "default" && disks.iter().any(|d| d["key"] == default_key);
+    let all = settings["tray-mode"] == "all";
+    // tray-mode "all": (key, "name: 41°C", temperature + level) of every shown disk
+    let mut each: Vec<(String, String, Option<(i64, &'static str)>)> = Vec::new();
     for d in &disks {
         let key = d["key"].as_str().unwrap_or("");
         if hidden.contains(&key) {
             continue;
         }
         let name = display_name(&settings, d);
-        match d["temperature"]["current"].as_i64() {
+        let t = d["temperature"]["current"].as_i64();
+        each.push((key.to_string(), match t {
+            Some(t) => format!("{name}: {}{unit}", conv(t)),
+            None => format!("{name}: —"),
+        }, t.map(|t| (t, temp_level(&settings, d, t)))));
+        match t {
             Some(t) => {
                 let level = temp_level(&settings, d, t);
                 lines.push(format!("{name}: {}{unit}", conv(t)));
@@ -251,24 +366,45 @@ fn update_tray(app: &AppHandle, state: &Value) {
             None => lines.push(format!("{name}: —")),
         }
     }
-    if state["status"] != "ok" {
+    let stopped = state["status"] != "ok";
+    if stopped {
         lines.push(tr(app, "Collector service is not running").to_string());
     }
-    let _ = tray.set_tooltip(Some(lines.join("\n")));
 
     #[cfg(windows)]
     {
-        let img = match best {
-            Some((t, level)) => Some(tray_icon::render(&conv(t).to_string(), level)),
-            None => app.default_window_icon().cloned(),
+        let icon = |v: Option<(i64, &str)>| match v {
+            Some((t, level)) => tray_icon::render(&conv(t).to_string(), level),
+            None => tray_icon::render("-", "unknown"),
         };
-        let _ = tray.set_icon(img);
+        if all && !each.is_empty() {
+            // the main icon is the first disk; every other disk gets an icon of its own
+            let (_, tip, v) = &each[0];
+            let tip = if stopped { format!("{tip}\n{}", tr(app, "Collector service is not running")) } else { tip.clone() };
+            let _ = tray.set_tooltip(Some(tip));
+            let _ = tray.set_icon(Some(icon(*v)));
+            sync_extra_trays(app, each[1..].iter().map(|(k, tip, v)| (k.clone(), tip.clone(), icon(*v))).collect());
+        } else {
+            let _ = tray.set_tooltip(Some(lines.join("\n")));
+            let img = match best {
+                Some((t, level)) => Some(tray_icon::render(&conv(t).to_string(), level)),
+                None => app.default_window_icon().cloned(),
+            };
+            let _ = tray.set_icon(img);
+            sync_extra_trays(app, Vec::new());
+        }
     }
     #[cfg(not(windows))]
     {
-        let title = best.map(|(t, _)| format!("{}°", conv(t))).unwrap_or_default();
+        let _ = tray.set_tooltip(Some(lines.join("\n")));
+        // the menu bar shows text: every disk side by side, or the one picked
+        let title = if all {
+            each.iter().filter_map(|(_, _, v)| v.map(|(t, _)| format!("{}°", conv(t)))).collect::<Vec<_>>().join(" ")
+        } else {
+            best.map(|(t, _)| format!("{}°", conv(t))).unwrap_or_default()
+        };
         let _ = tray.set_title(Some(title));
-        let _ = tray_icon::level_color; // the colored icon is only drawn on Windows
+        let _ = (tray_icon::level_color, stopped); // the colored icon is only drawn on Windows
     }
 }
 
@@ -279,6 +415,12 @@ fn url_encode(s: &str) -> String {
 }
 
 fn show_main(app: &AppHandle, disk: Option<String>) {
+    create_main(app, disk, true);
+}
+
+/// The main window also runs the alerts (ui/js/alerts.js), so it is created at start even
+/// when the app starts in the tray: hidden, and closing it only hides it.
+fn create_main(app: &AppHandle, disk: Option<String>, visible: bool) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
@@ -298,6 +440,7 @@ fn show_main(app: &AppHandle, disk: Option<String>) {
             .title("Disk Guardian")
             .inner_size(1100.0, 740.0)
             .min_inner_size(780.0, 540.0)
+            .visible(visible)
             .center();
         #[cfg(target_os = "macos")]
         let builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
@@ -548,6 +691,48 @@ fn set_explorer_health(drives: Value) {
     let _ = drives;
 }
 
+/// Read / write counters of the given disks right now (perf.rs).
+#[tauri::command]
+async fn disk_io(ids: Vec<String>) -> Value {
+    tauri::async_runtime::spawn_blocking(move || crate::perf::counters(&ids)).await.unwrap_or(Value::Null)
+}
+
+#[tauri::command]
+fn alert_notify(app: AppHandle, title: String, body: String) -> Result<(), String> {
+    crate::alerts::notify(&app, &title, &body)
+}
+
+#[tauri::command]
+fn alert_sound(level: String) {
+    crate::alerts::sound(&level);
+}
+
+fn config_dir(app: &AppHandle) -> PathBuf {
+    app.state::<Shared>().settings_path.parent().map(PathBuf::from).unwrap_or_default()
+}
+
+/// Sends an e-mail with the saved SMTP settings; `password` (when given) is tried instead of
+/// the saved one, for "Send test e-mail" before saving.
+#[tauri::command]
+async fn send_email(app: AppHandle, subject: String, text: String, html: String, password: Option<String>) -> Result<(), String> {
+    let settings = app.state::<Shared>().settings.lock().unwrap().clone();
+    let dir = config_dir(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let pw = password.filter(|p| !p.is_empty()).or_else(|| crate::alerts::password(&dir));
+        crate::alerts::send_email(&settings, pw, &subject, &text, &html)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn set_email_password(app: AppHandle, password: String) -> Result<(), String> {
+    crate::alerts::set_password(&config_dir(&app), &password)
+}
+
+#[tauri::command]
+fn email_password_set(app: AppHandle) -> bool {
+    crate::alerts::has_password(&config_dir(&app))
+}
+
 #[tauri::command]
 fn platform_info() -> Value {
     json!({
@@ -555,7 +740,22 @@ fn platform_info() -> Value {
         "arch": std::env::consts::ARCH,
         "version": env!("CARGO_PKG_VERSION"),
         "service": if cfg!(target_os = "linux") { "disk-guardian" } else { service::SERVICE_NAME },
+        "hostname": hostname(),
     })
+}
+
+/// The computer's name, for the alert e-mails.
+fn hostname() -> String {
+    #[cfg(windows)]
+    let name = std::env::var("COMPUTERNAME").unwrap_or_default();
+    #[cfg(target_os = "linux")]
+    let name = fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    #[cfg(target_os = "macos")]
+    let name = std::process::Command::new("scutil").args(["--get", "ComputerName"]).output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    let name = String::new();
+    name.trim().to_string()
 }
 
 #[tauri::command]
@@ -597,10 +797,12 @@ pub fn run(minimized: bool) {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| show_main(app, None)))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--minimized"])))
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             get_state, get_settings, set_settings, set_ui_language, send_request, install_service,
             service_running, show_main_window, platform_info, quit_app, taskbar_resize, taskbar_light,
-            set_explorer_health, crate::updater::check_update, crate::updater::install_update, crate::updater::open_url
+            set_explorer_health, crate::updater::check_update, crate::updater::install_update, crate::updater::open_url,
+            disk_io, alert_notify, alert_sound, send_email, set_email_password, email_password_set
         ])
         .setup(move |app| {
             let settings_path = app.path().app_config_dir()?.join("settings.json");
@@ -626,6 +828,8 @@ pub fn run(minimized: bool) {
                 lang: Mutex::new(lang.to_string()),
                 widget_item: Mutex::new(None),
                 taskbar_width: Mutex::new(90.0),
+                tray_menu: Mutex::new(None),
+                extra_trays: Mutex::new(Vec::new()),
             });
             let handle = app.handle().clone();
             if settings["tray-enabled"] == true {
@@ -640,9 +844,7 @@ pub fn run(minimized: bool) {
                 open_taskbar(&handle);
             }
             let background = app.tray_by_id(TRAY_ID).is_some() || settings["float-enabled"] == true || settings["taskbar-enabled"] == true;
-            if !minimized || !background {
-                show_main(&handle, None);
-            }
+            create_main(&handle, None, !minimized || !background);
             spawn_watcher(handle);
             Ok(())
         })

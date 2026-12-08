@@ -23,7 +23,7 @@ use windows_sys::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNE_UP
 const DRIVES_KEY: &str = r"Software\Classes\Applications\Explorer.exe\Drives";
 const MARKER: &str = "DiskGuardian";
 /// bump when the badge drawing changes: Explorer caches icons by path
-const ICON_VERSION: u32 = 5;
+const ICON_VERSION: u32 = 7;
 const SIZES: [usize; 10] = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
 const DRIVE_REMOVABLE: u32 = 2;
 
@@ -35,6 +35,12 @@ pub struct Drive {
     pub level: String,
     /// health score 0-100 (None: only a level is known)
     pub score: Option<u32>,
+    /// disk kind from the collector ("nvme", "ssd", "hdd", "sas", "flash", ...), for the drive picture
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// how the disk is attached ("usb", "sas", "nvme", "sata", ...)
+    #[serde(default)]
+    pub bus: Option<String>,
 }
 
 /// What is currently written, so the three windows sending the same list cost nothing.
@@ -167,7 +173,7 @@ pub fn apply(drives: Vec<Drive>) {
         if old == Some(d) {
             continue;
         }
-        let icon = icon_for(l, &d.level, d.score);
+        let icon = icon_for(l, d);
         write_letter(l, icon.as_ref());
         changed.push(l);
     }
@@ -206,32 +212,44 @@ enum Kind {
     Fixed,
     /// USB stick
     Removable,
+    /// a whole disk in a USB enclosure (portable hard disk or SSD)
+    External,
+    /// enterprise SAS drive
+    Sas,
 }
 
-fn drive_kind(l: char) -> Kind {
+fn drive_kind(l: char, d: &Drive) -> Kind {
     if std::env::var("SystemDrive").ok().and_then(|s| letter_of(&s)) == Some(l) {
         return Kind::System;
     }
     let root = wide(&format!("{l}:\\"));
-    if unsafe { GetDriveTypeW(root.as_ptr()) } == DRIVE_REMOVABLE {
+    let is = |v: &Option<String>, want: &str| v.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(want));
+    if unsafe { GetDriveTypeW(root.as_ptr()) } == DRIVE_REMOVABLE || is(&d.kind, "flash") {
         Kind::Removable
+    } else if is(&d.bus, "usb") {
+        Kind::External
+    } else if is(&d.kind, "sas") || is(&d.bus, "sas") {
+        Kind::Sas
     } else {
         Kind::Fixed
     }
 }
 
-fn icon_for(l: char, level: &str, score: Option<u32>) -> Option<PathBuf> {
+fn icon_for(l: char, d: &Drive) -> Option<PathBuf> {
+    let (level, score) = (d.level.as_str(), d.score);
     let color = match level {
-        "good" => [0x1f, 0x9d, 0x55],
-        "warning" => [0xd9, 0x8c, 0x00],
-        "critical" => [0xd6, 0x3c, 0x3c],
+        "good" => VOLT,
+        "warning" => [0xff, 0xb7, 0x2b],
+        "critical" => [0xff, 0x4d, 0x5e],
         _ => return None,
     };
-    let kind = drive_kind(l);
+    let kind = drive_kind(l, d);
     let base = match kind {
         Kind::System => "system",
         Kind::Fixed => "fixed",
         Kind::Removable => "removable",
+        Kind::External => "external",
+        Kind::Sas => "sas",
     };
     let path = icon_dir().join(format!("v{ICON_VERSION}-{base}-{level}-{}.ico", score.map(|n| n.min(100).to_string()).unwrap_or_else(|| "x".into())));
     if path.exists() {
@@ -256,8 +274,7 @@ fn icon_for(l: char, level: &str, score: Option<u32>) -> Option<PathBuf> {
 }
 
 // ------------------------------------------------------------------ drive drawing
-// Coordinates are fractions of the icon size; the top left corner stays free for
-// the status mark and the bottom right for the score circle.
+// Coordinates are fractions of the icon size; the bottom right stays free for the score badge.
 
 /// Signed distance to a rounded rectangle (pixels).
 fn rrect_dist(fx: f32, fy: f32, (x0, y0, x1, y1): (f32, f32, f32, f32), r: f32) -> f32 {
@@ -302,47 +319,118 @@ fn dot(px: &mut [u8], size: usize, (cx, cy): Pt, r: f32, color: [u8; 3], alpha: 
     rrect(px, size, (cx - r / s, cy - r / s, cx + r / s, cy + r / s), r / s, color, color, alpha, 0.0);
 }
 
+// the app's palette (Lime theme)
+const INK: [u8; 3] = [0x0e, 0x0e, 0x10];
+const GRAPHITE_TOP: [u8; 3] = [0x3a, 0x3b, 0x41];
+const GRAPHITE_BOTTOM: [u8; 3] = [0x17, 0x17, 0x1a];
+const VOLT: [u8; 3] = [0xd4, 0xf2, 0x5a];
+
 fn draw_drive(px: &mut [u8], size: usize, kind: Kind) {
     let small = size <= 20;
-    let led = [0x34, 0xd3, 0x69];
+    let s = size as f32;
     match kind {
         Kind::Removable => {
             // USB stick lying on its side, connector to the right
-            rrect(px, size, (0.09, 0.40, 0.92, 0.74), 0.06, [0, 0, 0], [0, 0, 0], 0.30, 0.025);
-            rrect(px, size, (0.64, 0.40, 0.94, 0.64), 0.025, [0xe8, 0xea, 0xee], [0xb4, 0xb9, 0xc1], 1.0, 0.0);
+            rrect(px, size, (0.09, 0.42, 0.92, 0.76), 0.08, [0, 0, 0], [0, 0, 0], 0.28, 0.03);
+            rrect(px, size, (0.62, 0.40, 0.94, 0.64), 0.03, [0xe8, 0xea, 0xee], [0xa9, 0xae, 0xb6], 1.0, 0.0);
             if !small {
-                rrect(px, size, (0.73, 0.465, 0.80, 0.51), 0.008, [0x5c, 0x61, 0x69], [0x5c, 0x61, 0x69], 1.0, 0.0);
-                rrect(px, size, (0.84, 0.465, 0.91, 0.51), 0.008, [0x5c, 0x61, 0x69], [0x5c, 0x61, 0x69], 1.0, 0.0);
+                rrect(px, size, (0.72, 0.465, 0.79, 0.51), 0.008, INK, INK, 0.75, 0.0);
+                rrect(px, size, (0.83, 0.465, 0.90, 0.51), 0.008, INK, INK, 0.75, 0.0);
             }
-            rrect(px, size, (0.06, 0.34, 0.68, 0.70), 0.08, [0x5d, 0x66, 0x75], [0x33, 0x38, 0x41], 1.0, 0.0);
+            rrect(px, size, (0.055, 0.325, 0.685, 0.715), 0.105, [255, 255, 255], [255, 255, 255], 0.14, 0.0);
+            rrect(px, size, (0.06, 0.33, 0.68, 0.71), 0.10, GRAPHITE_TOP, GRAPHITE_BOTTOM, 1.0, 0.0);
             if !small {
-                rrect(px, size, (0.09, 0.355, 0.65, 0.375), 0.01, [255, 255, 255], [255, 255, 255], 0.18, 0.0);
+                rrect(px, size, (0.10, 0.345, 0.64, 0.36), 0.01, [255, 255, 255], [255, 255, 255], 0.16, 0.0);
             }
-            dot(px, size, (0.16, 0.52), 0.028, led, 1.0);
+            dot(px, size, (0.17, 0.52), if small { 0.045 } else { 0.03 }, VOLT, 1.0);
+            if !small {
+                dot(px, size, (0.17, 0.52), 0.065, VOLT, 0.22);
+            }
+        }
+        Kind::External => {
+            // portable drive: a rounded box with its USB cable leaving at the top right
+            rrect(px, size, (0.12, 0.26, 0.74, 0.88), 0.14, [0, 0, 0], [0, 0, 0], 0.28, 0.035);
+            let cable: Vec<Pt> = [(0.70, 0.36), (0.80, 0.36), (0.84, 0.30), (0.84, 0.22)].iter().map(|&(x, y)| (x * s, y * s)).collect();
+            let mut segs = Vec::new();
+            polyline(&mut segs, &cable);
+            strokes(px, size, &segs, (s * 0.04).max(1.5), [0x5a, 0x5c, 0x63]);
+            rrect(px, size, (0.79, 0.08, 0.89, 0.22), 0.02, [0xe8, 0xea, 0xee], [0xa9, 0xae, 0xb6], 1.0, 0.0);
+            rrect(px, size, (0.095, 0.195, 0.725, 0.825), 0.165, [255, 255, 255], [255, 255, 255], 0.14, 0.0);
+            rrect(px, size, (0.10, 0.20, 0.72, 0.82), 0.16, GRAPHITE_TOP, GRAPHITE_BOTTOM, 1.0, 0.0);
+            if !small {
+                rrect(px, size, (0.17, 0.215, 0.65, 0.23), 0.01, [255, 255, 255], [255, 255, 255], 0.18, 0.0);
+                // recessed band across the front with the light and the pulse line
+                rrect(px, size, (0.16, 0.44, 0.66, 0.56), 0.05, INK, INK, 1.0, 0.0);
+                dot(px, size, (0.225, 0.50), 0.028, VOLT, 1.0);
+                dot(px, size, (0.225, 0.50), 0.06, VOLT, 0.22);
+                let pts: Vec<Pt> = [(0.29, 0.50), (0.34, 0.50), (0.37, 0.465), (0.405, 0.535), (0.435, 0.485), (0.455, 0.50), (0.52, 0.50)]
+                    .iter().map(|&(x, y)| (x * s, y * s)).collect();
+                let mut segs = Vec::new();
+                polyline(&mut segs, &pts);
+                strokes(px, size, &segs, (s * 0.02).max(1.2), VOLT);
+            } else {
+                dot(px, size, (0.25, 0.50), 0.05, VOLT, 1.0);
+            }
+        }
+        Kind::Sas => {
+            // enterprise drive in its hot-swap caddy: a vented handle on the left, the drive behind it
+            rrect(px, size, (0.07, 0.36, 0.93, 0.82), 0.08, [0, 0, 0], [0, 0, 0], 0.30, 0.035);
+            rrect(px, size, (0.055, 0.245, 0.945, 0.765), 0.085, [255, 255, 255], [255, 255, 255], 0.14, 0.0);
+            rrect(px, size, (0.06, 0.25, 0.94, 0.76), 0.08, GRAPHITE_TOP, GRAPHITE_BOTTOM, 1.0, 0.0);
+            rrect(px, size, (0.06, 0.25, 0.40, 0.76), 0.08, [0x24, 0x25, 0x29], INK, 1.0, 0.0);
+            if !small {
+                rrect(px, size, (0.42, 0.265, 0.91, 0.28), 0.01, [255, 255, 255], [255, 255, 255], 0.18, 0.0);
+                // vents on the handle
+                for i in 0..4 {
+                    let y = 0.33 + i as f32 * 0.075;
+                    rrect(px, size, (0.12, y, 0.34, y + 0.03), 0.015, [0x4a, 0x4c, 0x53], [0x4a, 0x4c, 0x53], 1.0, 0.0);
+                }
+                // latch line between handle and drive
+                rrect(px, size, (0.395, 0.29, 0.41, 0.72), 0.005, VOLT, VOLT, 0.85, 0.0);
+                // status window high on the drive, clear of the score badge
+                rrect(px, size, (0.46, 0.32, 0.89, 0.46), 0.05, INK, INK, 1.0, 0.0);
+                dot(px, size, (0.52, 0.39), 0.028, VOLT, 1.0);
+                dot(px, size, (0.52, 0.39), 0.06, VOLT, 0.22);
+                let pts: Vec<Pt> = [(0.58, 0.39), (0.63, 0.39), (0.66, 0.355), (0.695, 0.425), (0.725, 0.375), (0.745, 0.39), (0.84, 0.39)]
+                    .iter().map(|&(x, y)| (x * s, y * s)).collect();
+                let mut segs = Vec::new();
+                polyline(&mut segs, &pts);
+                strokes(px, size, &segs, (s * 0.02).max(1.2), VOLT);
+            } else {
+                dot(px, size, (0.23, 0.50), 0.05, VOLT, 1.0);
+            }
         }
         Kind::System | Kind::Fixed => {
-            // shadow, metal body, dark front panel with the activity light
-            rrect(px, size, (0.07, 0.34, 0.93, 0.80), 0.08, [0, 0, 0], [0, 0, 0], 0.32, 0.03);
-            rrect(px, size, (0.06, 0.27, 0.94, 0.75), 0.085, [0xf4, 0xf5, 0xf7], [0xc2, 0xc7, 0xce], 1.0, 0.0);
+            // soft shadow, graphite body with a light top edge, ink front panel with
+            // the activity light and the app's pulse line
+            rrect(px, size, (0.07, 0.36, 0.93, 0.82), 0.10, [0, 0, 0], [0, 0, 0], 0.30, 0.035);
+            // faint light outline: keeps the dark body apart from a dark Explorer background
+            rrect(px, size, (0.055, 0.245, 0.945, 0.765), 0.125, [255, 255, 255], [255, 255, 255], 0.14, 0.0);
+            rrect(px, size, (0.06, 0.25, 0.94, 0.76), 0.12, GRAPHITE_TOP, GRAPHITE_BOTTOM, 1.0, 0.0);
             if !small {
-                // thin top edge highlight
-                rrect(px, size, (0.10, 0.285, 0.90, 0.30), 0.01, [255, 255, 255], [255, 255, 255], 0.9, 0.0);
+                rrect(px, size, (0.11, 0.265, 0.89, 0.28), 0.01, [255, 255, 255], [255, 255, 255], 0.18, 0.0);
             }
-            rrect(px, size, (0.12, 0.54, 0.88, 0.68), 0.035, [0x4a, 0x50, 0x5a], [0x2b, 0x2f, 0x36], 1.0, 0.0);
-            dot(px, size, (0.20, 0.61), if small { 0.035 } else { 0.026 }, led, 1.0);
+            rrect(px, size, (0.12, 0.54, 0.88, 0.69), 0.05, INK, INK, 1.0, 0.0);
+            dot(px, size, (0.19, 0.615), if small { 0.045 } else { 0.03 }, VOLT, 1.0);
             if !small {
-                dot(px, size, (0.20, 0.61), 0.05, led, 0.18); // glow
+                dot(px, size, (0.19, 0.615), 0.065, VOLT, 0.22); // glow
+                // heartbeat on the front panel, left of where the score badge sits
+                let pts: Vec<Pt> = [(0.26, 0.615), (0.33, 0.615), (0.365, 0.575), (0.405, 0.66), (0.44, 0.595), (0.465, 0.615), (0.55, 0.615)]
+                    .iter()
+                    .map(|&(x, y)| (x * s, y * s))
+                    .collect();
+                let mut segs = Vec::new();
+                polyline(&mut segs, &pts);
+                strokes(px, size, &segs, (s * 0.022).max(1.2), VOLT);
             }
             if kind == Kind::System {
-                // the Windows logo, whole and in clear space on the body
-                let (x, y, w, gap) = (0.13, 0.315, 0.19, if small { 0.025 } else { 0.014 });
+                // the Windows logo, in the theme's lime, whole and in clear space on the body
+                let (x, y, w, gap) = (0.14, 0.32, 0.17, if small { 0.03 } else { 0.016 });
                 let h = (w - gap) / 2.0;
-                let blue_top = [0x2b, 0xa8, 0xf5];
-                let blue_bottom = [0x00, 0x6c, 0xd4];
                 for (i, j) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
                     let x0 = x + i * (h + gap);
                     let y0 = y + j * (h + gap);
-                    rrect(px, size, (x0, y0, x0 + h, y0 + h), 0.008, blue_top, blue_bottom, 1.0, 0.0);
+                    rrect(px, size, (x0, y0, x0 + h, y0 + h), 0.01, VOLT, VOLT, 1.0, 0.0);
                 }
             }
         }
@@ -373,23 +461,6 @@ fn blend(px: &mut [u8], i: usize, src: [u8; 3], a: f32) {
 
 type Pt = (f32, f32);
 type Seg = (Pt, Pt);
-
-/// Disc with a white ring around it (the ring separates it from the drive icon).
-fn disc(px: &mut [u8], size: usize, (cx, cy): Pt, r: f32, ring: f32, color: [u8; 3]) {
-    let reach = r + ring + 1.0;
-    let x0 = (cx - reach).floor().max(0.0) as usize;
-    let y0 = (cy - reach).floor().max(0.0) as usize;
-    let x1 = ((cx + reach).ceil() as usize).min(size);
-    let y1 = ((cy + reach).ceil() as usize).min(size);
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
-            let i = (y * size + x) * 4;
-            blend(px, i, [255, 255, 255], (r + ring + 0.5 - d).clamp(0.0, 1.0));
-            blend(px, i, color, (r + 0.5 - d).clamp(0.0, 1.0));
-        }
-    }
-}
 
 /// Anti-aliased round-capped strokes.
 fn strokes(px: &mut [u8], size: usize, segs: &[Seg], width: f32, color: [u8; 3]) {
@@ -504,43 +575,40 @@ fn number(px: &mut [u8], size: usize, n: u32, c: Pt, w: f32, h: f32, color: [u8;
     strokes(px, size, &segs, STROKE * k, color);
 }
 
-/// The health score in a circle colored by the level (bottom right) and a small
-/// check / ! / x mark (top left).
+/// A pill (rounded both ends) centered at `c`, `w` x `h` pixels, with an ink outline.
+fn pill(px: &mut [u8], size: usize, c: Pt, w: f32, h: f32, ring: f32, color: [u8; 3]) {
+    let s = size as f32;
+    let rect = |pad: f32| ((c.0 - w / 2.0 - pad) / s, (c.1 - h / 2.0 - pad) / s, (c.0 + w / 2.0 + pad) / s, (c.1 + h / 2.0 + pad) / s);
+    rrect(px, size, rect(ring), (h / 2.0 + ring) / s, INK, INK, 1.0, 0.0);
+    rrect(px, size, rect(0.0), h / 2.0 / s, color, color, 1.0, 0.0);
+}
+
+/// The health score on a pill colored by the level, at the bottom right: lime when healthy,
+/// amber for a warning, red when critical (the same colors as the app).
 fn draw_badges(px: &mut [u8], size: usize, color: [u8; 3], level: &str, score: Option<u32>) {
     let s = size as f32;
-    let ring = (s / 32.0).max(1.0);
-    let white = [255, 255, 255];
+    let ring = (s / 40.0).max(1.0);
+    let text = if level == "critical" { [255, 255, 255] } else { INK };
 
-    // top left: status mark (16 / 20 px icons only get the score circle)
-    if size >= 24 {
-        let r = s * 0.12;
-        let c = (r + ring, r + ring);
-        disc(px, size, c, r, ring, color);
-        let mark: &[Seg] = match level {
-            "good" => &[((-0.5, 0.02), (-0.14, 0.38)), ((-0.14, 0.38), (0.5, -0.32))],
-            "warning" => &[((0.0, -0.55), (0.0, 0.12)), ((0.0, 0.5), (0.0, 0.5))],
-            _ => &[((-0.36, -0.36), (0.36, 0.36)), ((0.36, -0.36), (-0.36, 0.36))],
-        };
-        let at = |p: Pt| (c.0 + p.0 * r, c.1 + p.1 * r);
-        let segs: Vec<Seg> = mark.iter().map(|&(a, b)| (at(a), at(b))).collect();
-        strokes(px, size, &segs, r * 0.32, white);
+    if size < 32 {
+        // too small for digits: a colored dot is the status
+        let r = if size <= 16 { 4.0 } else { s * 0.21 };
+        pill(px, size, (s - r - ring, s - r - ring), 2.0 * r, 2.0 * r, ring, color);
+        return;
     }
-
-    // bottom right: score
-    let r = if size <= 16 { 4.0 } else { s * 0.20 };
-    let c = (s - r - ring, s - r - ring);
-    disc(px, size, c, r, ring, color);
-    if size >= 32 {
-        match score {
-            Some(n) => {
-                let n = n.min(100);
-                let w = r * if n >= 100 { 1.55 } else { 1.35 };
-                number(px, size, n, c, w, r * 1.0, white);
-            }
-            None => {
-                let segs = [((c.0, c.1 - r * 0.5), (c.0, c.1 + r * 0.1)), ((c.0, c.1 + r * 0.45), (c.0, c.1 + r * 0.45))];
-                strokes(px, size, &segs, r * 0.28, white);
-            }
+    let h = s * 0.40;
+    let wide = matches!(score, Some(n) if n >= 100);
+    let w = if wide { h * 1.42 } else { h };
+    let c = (s - w / 2.0 - ring, s - h / 2.0 - ring);
+    pill(px, size, c, w, h, ring, color);
+    match score {
+        Some(n) => {
+            let n = n.min(100);
+            number(px, size, n, c, if wide { w * 0.70 } else { w * 0.62 }, h * 0.50, text);
+        }
+        None => {
+            let segs = [((c.0, c.1 - h * 0.24), (c.0, c.1 + h * 0.06)), ((c.0, c.1 + h * 0.24), (c.0, c.1 + h * 0.24))];
+            strokes(px, size, &segs, h * 0.13, text);
         }
     }
 }
