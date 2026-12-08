@@ -736,4 +736,7 @@ export default {
     'Other problems': 'Vấn đề khác',
     'Cable, system log, temperature or file system. They do not lower the health score.': 'Cáp, nhật ký hệ thống, nhiệt độ hoặc hệ thống tệp. Không làm giảm điểm sức khỏe.',
     'They do not lower the health score.': 'Không làm giảm điểm sức khỏe.',
+    // updates through a proxy
+    'Download from the website': 'Tải từ trang web',
+    'If you use a VPN, turn on its system proxy or TUN mode and try again, or download the new version from the website and install it over this one.': 'Nếu bạn dùng VPN, hãy bật proxy hệ thống hoặc chế độ TUN rồi thử lại, hoặc tải phiên bản mới từ trang web và cài đè lên phiên bản này.',
 };

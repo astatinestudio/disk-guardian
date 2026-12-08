@@ -736,4 +736,7 @@ export default {
     'Other problems': 'Autres problèmes',
     'Cable, system log, temperature or file system. They do not lower the health score.': 'Câble, journal système, température ou système de fichiers. Ils ne baissent pas le score de santé.',
     'They do not lower the health score.': 'Ils ne baissent pas le score de santé.',
+    // updates through a proxy
+    'Download from the website': 'Télécharger depuis le site',
+    'If you use a VPN, turn on its system proxy or TUN mode and try again, or download the new version from the website and install it over this one.': 'Si vous utilisez un VPN, activez son proxy système ou son mode TUN et réessayez, ou téléchargez la nouvelle version depuis le site et installez-la par-dessus celle-ci.',
 };

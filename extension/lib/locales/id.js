@@ -736,4 +736,7 @@ export default {
     'Other problems': 'Masalah lain',
     'Cable, system log, temperature or file system. They do not lower the health score.': 'Kabel, log sistem, suhu, atau sistem berkas. Tidak menurunkan skor kesehatan.',
     'They do not lower the health score.': 'Tidak menurunkan skor kesehatan.',
+    // updates through a proxy
+    'Download from the website': 'Unduh dari situs web',
+    'If you use a VPN, turn on its system proxy or TUN mode and try again, or download the new version from the website and install it over this one.': 'Jika Anda memakai VPN, nyalakan proxy sistem atau mode TUN-nya lalu coba lagi, atau unduh versi baru dari situs web dan pasang di atas versi ini.',
 };

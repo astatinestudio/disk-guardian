@@ -219,6 +219,22 @@ The app checks for a new version at start and every few hours. When one is avail
 </details>
 
 <details>
+<summary><b>The update check fails ("Connection was reset")</b></summary>
+
+The app downloads [`updates.json`](updates.json) from GitHub. If that fails, it tries mirrors: jsDelivr
+(`cdn`, `fastly` and `gcore`) and the GitHub API. From version 1.5.4 it also goes through the proxy set in the
+system (Windows Internet settings, macOS network settings, GNOME proxy settings), the same one the browser uses.
+That is how a VPN that works as a system proxy reaches the update server.
+
+If every source fails, the network blocks all of them, or the VPN works only inside the browser. Turn on the system
+proxy or the TUN mode of the VPN, or download the new version from the
+[releases page](https://github.com/astatinestudio/disk-guardian/releases/latest) and install it over the old one.
+Settings and history are kept.
+
+Versions 1.5.3 and older do not use the system proxy. If their check fails, install the newer version by hand once.
+</details>
+
+<details>
 <summary><b>How do I uninstall it?</b></summary>
 
 - **Windows:** Settings → Apps → Disk Guardian → Uninstall.
@@ -234,6 +250,12 @@ The GNOME panel extension needs GNOME 45 or newer; other desktops use the tray i
 </details>
 
 ## Changelog
+
+### 1.5.4
+
+- **Updates on more networks**: the app checks for and downloads updates through the system proxy (the one the
+  browser and a VPN use) and falls back to more mirrors (jsDelivr, the GitHub API).
+- When an update still cannot be reached, the app explains what to do and links to the download page.
 
 ### 1.5.3
 

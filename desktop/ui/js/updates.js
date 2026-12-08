@@ -80,6 +80,11 @@ async function install() {
 
 const openUrl = url => invoke('open_url', {url}).catch(e => toast(String(e), 'warn'));
 
+/** The latest release in the browser: the way out when the app cannot reach the server itself. */
+const SITE = 'https://github.com/astatinestudio/disk-guardian/releases/latest';
+const siteButton = () => `<button type="button" class="btn" data-upd="site">${esc(_('Download from the website'))}</button>`;
+const blockedHint = () => `<p class="upd-hint">${esc(_('If you use a VPN, turn on its system proxy or TUN mode and try again, or download the new version from the website and install it over this one.'))}</p>`;
+
 // ------------------------------------------------------------------ announcements
 
 const annKey = a => `${a.id}:${a.revision ?? 1}`;
@@ -188,14 +193,20 @@ function statusHtml() {
         const notes = loc(i.notes);
         body = `${i.mandatory ? `<p class="upd-req">${esc(_('This update is required.'))}</p>` : ''}${notes ? `<p class="upd-notes">${esc(notes)}</p>` : ''}
             ${i.installable ? '' : `<p class="upd-hint">${esc(_('This installation cannot update itself. Download the new version from the release page.'))}</p>`}`;
+        // the download failed: say why, and offer the website
+        if (upd.error)
+            body += `<p class="upd-hint mono sel" dir="ltr">${esc(upd.error)}</p>${blockedHint()}`;
         buttons = i.installable
-            ? `<button type="button" class="btn btn-accent" data-upd="install">${esc(_('Download and install'))}</button>`
+            ? `<button type="button" class="btn btn-accent" data-upd="install">${esc(upd.error ? _('Try again') : _('Download and install'))}</button>`
             : '';
+        if (upd.error || !i.installable)
+            buttons += siteButton();
         if (i.release_url)
             buttons += `<button type="button" class="btn" data-upd="notes">${esc(_('Release notes'))}</button>`;
     } else if (upd.error) {
         head = [_('Could not check for updates.'), 'warning'];
-        body = `<p class="upd-hint mono sel" dir="ltr">${esc(upd.error)}</p>`;
+        body = `<p class="upd-hint mono sel" dir="ltr">${esc(upd.error)}</p>${blockedHint()}`;
+        buttons = siteButton();
     } else if (i) {
         head = [_('You have the latest version.'), 'ok'];
     } else {
@@ -224,6 +235,7 @@ function bindPage() {
     el.querySelector('[data-upd="check"]')?.addEventListener('click', () => checkUpdates(true));
     el.querySelector('[data-upd="install"]')?.addEventListener('click', install);
     el.querySelector('[data-upd="notes"]')?.addEventListener('click', () => openUrl(upd.info.release_url));
+    el.querySelector('[data-upd="site"]')?.addEventListener('click', () => openUrl(SITE));
 }
 
 export function refresh() {

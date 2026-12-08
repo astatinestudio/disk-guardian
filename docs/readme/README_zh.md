@@ -215,6 +215,19 @@ sudo systemctl restart disk-guardian  # 使 /etc/diskguardian/collector.conf 的
 </details>
 
 <details>
+<summary><b>检查更新失败（“Connection was reset”）</b></summary>
+
+应用从 GitHub 下载 [`updates.json`](../../updates.json)。如果失败，会依次尝试镜像：jsDelivr（`cdn`、`fastly` 和
+`gcore`）以及 GitHub API。从 1.5.4 版起，应用还会使用系统中设置的代理（Windows 的 Internet 设置、macOS 的网络设置、
+GNOME 的代理设置），也就是浏览器使用的同一个代理。因此以系统代理方式工作的 VPN 也可用于更新。
+
+如果所有来源都失败，说明网络屏蔽了它们，或者 VPN 只在浏览器中生效。请开启 VPN 的系统代理或 TUN 模式，或者从
+[发布页面](https://github.com/astatinestudio/disk-guardian/releases/latest)下载新版本并覆盖安装。设置和历史记录会保留。
+
+1.5.3 及更早版本不使用系统代理。如果这些版本检查更新失败，请手动安装一次新版本。
+</details>
+
+<details>
 <summary><b>如何卸载？</b></summary>
 
 - **Windows：** 设置 → 应用 → Disk Guardian → 卸载。
@@ -230,6 +243,11 @@ sudo systemctl restart disk-guardian  # 使 /etc/diskguardian/collector.conf 的
 
 <a id="changelog"></a>
 ## 更新日志
+
+### 1.5.4
+
+- **更多网络下可更新**：应用通过系统代理（浏览器和 VPN 使用的代理）检查和下载更新，并可回退到更多镜像（jsDelivr、GitHub API）。
+- 如果仍然无法连接，应用会说明处理方法并提供下载页面链接。
 
 ### 1.5.3
 

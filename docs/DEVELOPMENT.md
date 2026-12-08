@@ -95,6 +95,16 @@ The app reads [`updates.json`](../updates.json) from this repository. Its layout
 - `platforms`: the current version per system, with a `mandatory` flag.
 - `announcements`: optional in-app messages.
 
+**Where the app looks** (`desktop/src-tauri/src/updater.rs`, `MANIFEST_URLS`), in order:
+`raw.githubusercontent.com`, then jsDelivr (`cdn.`, `fastly.`, `gcore.jsdelivr.net`), then the GitHub API
+(`api.github.com/repos/…/contents/updates.json`, asked for the raw file). Every request is made with the system `curl`,
+first through the system proxy (Windows Internet settings, macOS `scutil --proxy`, GNOME `org.gnome.system.proxy`;
+curl reads the `*_proxy` variables itself), then directly. The route that worked is used first for the next request,
+including the download of the update. jsDelivr caches `updates.json`: after pushing it, purge
+`https://purge.jsdelivr.net/gh/astatinestudio/disk-guardian@main/updates.json`.
+`DISKGUARDIAN_UPDATE_URL` replaces the list with one URL (also `file://`), for tests;
+`disk-guardian --check-update` prints the result of a check.
+
 Each GitHub release contains `SHA256SUMS.txt` and `SHA256SUMS.txt.sig`, an Ed25519 signature of that
 file. The app installs only files whose hash appears in a correctly signed list.
 

@@ -736,4 +736,7 @@ export default {
     'Other problems': 'Diğer sorunlar',
     'Cable, system log, temperature or file system. They do not lower the health score.': 'Kablo, sistem günlüğü, sıcaklık veya dosya sistemi. Sağlık puanını düşürmez.',
     'They do not lower the health score.': 'Sağlık puanını düşürmez.',
+    // updates through a proxy
+    'Download from the website': 'Web sitesinden indir',
+    'If you use a VPN, turn on its system proxy or TUN mode and try again, or download the new version from the website and install it over this one.': 'VPN kullanıyorsanız sistem proxy’sini veya TUN modunu açıp yeniden deneyin ya da yeni sürümü web sitesinden indirip bunun üzerine kurun.',
 };

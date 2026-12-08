@@ -736,4 +736,7 @@ export default {
     'Other problems': '기타 문제',
     'Cable, system log, temperature or file system. They do not lower the health score.': '케이블, 시스템 로그, 온도 또는 파일 시스템. 상태 점수를 낮추지 않습니다.',
     'They do not lower the health score.': '상태 점수를 낮추지 않습니다.',
+    // updates through a proxy
+    'Download from the website': '웹사이트에서 다운로드',
+    'If you use a VPN, turn on its system proxy or TUN mode and try again, or download the new version from the website and install it over this one.': 'VPN을 사용 중이라면 시스템 프록시 또는 TUN 모드를 켜고 다시 시도하거나, 웹사이트에서 새 버전을 내려받아 현재 버전 위에 설치하세요.',
 };

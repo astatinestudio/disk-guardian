@@ -736,4 +736,7 @@ export default {
     'Other problems': 'その他の問題',
     'Cable, system log, temperature or file system. They do not lower the health score.': 'ケーブル、システムログ、温度、ファイルシステム。健康スコアは下がりません。',
     'They do not lower the health score.': '健康スコアは下がりません。',
+    // updates through a proxy
+    'Download from the website': 'Web サイトからダウンロード',
+    'If you use a VPN, turn on its system proxy or TUN mode and try again, or download the new version from the website and install it over this one.': 'VPN を使っている場合は、システムプロキシまたは TUN モードをオンにしてもう一度試すか、Web サイトから新しいバージョンをダウンロードしてこのバージョンに上書きインストールしてください。',
 };

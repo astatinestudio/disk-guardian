@@ -31,10 +31,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tauri::{AppHandle, Emitter};
 
-/// The manifest, tried in order (jsDelivr mirrors GitHub where raw.githubusercontent.com is blocked).
+/// The manifest, tried in order: GitHub, then mirrors for networks where one of them is
+/// blocked (jsDelivr under its other names, and the GitHub API, which has its own host).
 const MANIFEST_URLS: &[&str] = &[
     "https://raw.githubusercontent.com/astatinestudio/disk-guardian/main/updates.json",
     "https://cdn.jsdelivr.net/gh/astatinestudio/disk-guardian@main/updates.json",
+    "https://fastly.jsdelivr.net/gh/astatinestudio/disk-guardian@main/updates.json",
+    "https://gcore.jsdelivr.net/gh/astatinestudio/disk-guardian@main/updates.json",
+    "https://api.github.com/repos/astatinestudio/disk-guardian/contents/updates.json?ref=main",
 ];
 
 /// Ed25519 public key of the release signing key (hex, 32 bytes), written by
@@ -122,50 +126,189 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
 
 // ------------------------------------------------------------------ http (system curl)
 
-fn curl() -> Command {
+/// curl through `proxy` (None: a direct connection, or curl's own *_proxy variables).
+fn curl(proxy: Option<&str>) -> Command {
     let mut cmd = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
     crate::collector::hide_window(&mut cmd);
     cmd.args(["-fsSL", "--retry", "2", "--connect-timeout", "15"]);
     if std::env::var_os("DISKGUARDIAN_UPDATE_URL").is_none() {
         cmd.args(["--proto", "=https"]);
     }
+    if let Some(p) = proxy {
+        cmd.args(["--proxy", p]);
+    }
     cmd
 }
 
-fn fetch(url: &str, max_secs: u32) -> Result<Vec<u8>, String> {
-    let out = curl().args(["--max-time", &max_secs.to_string(), url]).output()
-        .map_err(|e| format!("curl: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() { format!("download failed: {url}") } else { err });
+/// Ways to reach the internet, in order: the system proxy first (the one the browser uses,
+/// which curl does not read by itself: a VPN in proxy mode), then a direct connection.
+fn routes() -> Vec<Option<String>> {
+    let mut v: Vec<Option<String>> = system_proxy().into_iter().map(Some).collect();
+    v.push(None);
+    v
+}
+
+/// The proxy that worked last, tried first by the next request.
+static GOOD_ROUTE: std::sync::Mutex<Option<Option<String>>> = std::sync::Mutex::new(None);
+
+fn ordered_routes() -> Vec<Option<String>> {
+    let mut v = routes();
+    if let Some(good) = GOOD_ROUTE.lock().ok().and_then(|g| g.clone()) {
+        if let Some(i) = v.iter().position(|r| *r == good) {
+            let r = v.remove(i);
+            v.insert(0, r);
+        }
     }
-    Ok(out.stdout)
+    v
+}
+
+fn remember_route(r: &Option<String>) {
+    if let Ok(mut g) = GOOD_ROUTE.lock() {
+        *g = Some(r.clone());
+    }
+}
+
+fn fetch_with(url: &str, max_secs: u32, extra: &[&str]) -> Result<Vec<u8>, String> {
+    let mut last = String::new();
+    for route in ordered_routes() {
+        let out = curl(route.as_deref()).args(["--max-time", &max_secs.to_string()]).args(extra).arg(url).output()
+            .map_err(|e| format!("curl: {e}"))?;
+        if out.status.success() {
+            remember_route(&route);
+            return Ok(out.stdout);
+        }
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        last = if err.is_empty() { format!("download failed: {url}") } else { err };
+    }
+    Err(last)
+}
+
+fn fetch(url: &str, max_secs: u32) -> Result<Vec<u8>, String> {
+    // the GitHub API sends the file itself only when asked for the raw form
+    let raw: &[&str] = if url.contains("api.github.com/") { &["-H", "Accept: application/vnd.github.raw"] } else { &[] };
+    fetch_with(url, max_secs, raw)
 }
 
 /// Size announced by the server (last Content-Length of the redirect chain).
-fn remote_size(url: &str) -> Option<u64> {
-    let out = curl().args(["-I", "--max-time", "30", url]).output().ok()?;
+fn remote_size(url: &str, route: Option<&str>) -> Option<u64> {
+    let out = curl(route).args(["-I", "--max-time", "30", url]).output().ok()?;
     String::from_utf8_lossy(&out.stdout).lines().rev()
         .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse().ok()))
 }
 
 fn download(url: &str, dest: &Path, mut progress: impl FnMut(u64, Option<u64>)) -> Result<(), String> {
-    let total = remote_size(url);
-    let _ = std::fs::remove_file(dest);
-    let mut child = curl().args(["--max-time", "1800", "-o"]).arg(dest).arg(url).spawn()
-        .map_err(|e| format!("curl: {e}"))?;
-    loop {
-        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-            if !status.success() {
-                return Err(format!("download failed: {url}"));
+    let mut last = format!("download failed: {url}");
+    for route in ordered_routes() {
+        let total = remote_size(url, route.as_deref());
+        let _ = std::fs::remove_file(dest);
+        let mut child = curl(route.as_deref()).args(["--max-time", "1800", "-o"]).arg(dest).arg(url)
+            .stderr(std::process::Stdio::piped()).spawn()
+            .map_err(|e| format!("curl: {e}"))?;
+        let ok = loop {
+            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                break status.success();
             }
+            progress(std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0), total);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        };
+        if ok {
+            remember_route(&route);
             let n = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
             progress(n, total.or(Some(n)));
             return Ok(());
         }
-        progress(std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0), total);
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        let mut err = String::new();
+        if let Some(mut e) = child.stderr.take() {
+            use std::io::Read;
+            let _ = e.read_to_string(&mut err);
+        }
+        if !err.trim().is_empty() {
+            last = err.trim().to_string();
+        }
     }
+    Err(last)
+}
+
+// ------------------------------------------------------------------ system proxy
+
+/// "host:port", "http=h:p;https=h:p;socks=h:p" or a URL -> a proxy URL for curl.
+fn proxy_url(spec: &str) -> Option<String> {
+    let spec = spec.trim();
+    if spec.is_empty() {
+        return None;
+    }
+    if spec.contains('=') {
+        let part = |k: &str| spec.split(';').find_map(|p| p.trim().strip_prefix(k)?.strip_prefix('=').map(str::trim).filter(|v| !v.is_empty()));
+        if let Some(v) = part("https").or_else(|| part("http")) {
+            return proxy_url(v);
+        }
+        return part("socks").map(|v| format!("socks5h://{}", v.split("://").last().unwrap_or(v)));
+    }
+    Some(if spec.contains("://") { spec.to_string() } else { format!("http://{spec}") })
+}
+
+#[cfg(windows)]
+fn system_proxy() -> Option<String> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_SZ};
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+    let mut on: u32 = 0;
+    let mut n = 4u32;
+    let rc = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), wide("ProxyEnable").as_ptr(), RRF_RT_REG_DWORD,
+            std::ptr::null_mut(), &mut on as *mut u32 as *mut _, &mut n)
+    };
+    if rc != 0 || on == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; 1024];
+    let mut n = (buf.len() * 2) as u32;
+    let rc = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), wide("ProxyServer").as_ptr(), RRF_RT_REG_SZ,
+            std::ptr::null_mut(), buf.as_mut_ptr() as *mut _, &mut n)
+    };
+    if rc != 0 {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    proxy_url(&String::from_utf16_lossy(&buf[..len]))
+}
+
+#[cfg(target_os = "macos")]
+fn system_proxy() -> Option<String> {
+    let out = Command::new("scutil").arg("--proxy").output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let val = |k: &str| text.lines().find_map(|l| {
+        let (a, b) = l.split_once(':')?;
+        (a.trim() == k).then(|| b.trim().to_string())
+    });
+    for (on, host, port, scheme) in [("HTTPSEnable", "HTTPSProxy", "HTTPSPort", "http"), ("HTTPEnable", "HTTPProxy", "HTTPPort", "http"),
+                                     ("SOCKSEnable", "SOCKSProxy", "SOCKSPort", "socks5h")] {
+        if val(on).as_deref() == Some("1") {
+            if let (Some(h), Some(p)) = (val(host), val(port)) {
+                return Some(format!("{scheme}://{h}:{p}"));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn system_proxy() -> Option<String> {
+    // GNOME settings (the *_proxy variables are read by curl itself)
+    let get = |schema: &str, key: &str| Command::new("gsettings").args(["get", schema, key]).output().ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().trim_matches('\'').to_string());
+    if get("org.gnome.system.proxy", "mode").as_deref() != Some("manual") {
+        return None;
+    }
+    for (schema, scheme) in [("org.gnome.system.proxy.https", "http"), ("org.gnome.system.proxy.http", "http"), ("org.gnome.system.proxy.socks", "socks5h")] {
+        let host = get(schema, "host").unwrap_or_default();
+        let port = get(schema, "port").unwrap_or_default();
+        if !host.is_empty() && port != "0" && !port.is_empty() {
+            return Some(format!("{scheme}://{host}:{port}"));
+        }
+    }
+    None
 }
 
 // ------------------------------------------------------------------ manifest
@@ -512,6 +655,15 @@ pub fn print_download() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_specs() {
+        assert_eq!(proxy_url("127.0.0.1:10809").as_deref(), Some("http://127.0.0.1:10809"));
+        assert_eq!(proxy_url("http=127.0.0.1:8080;https=127.0.0.1:8443").as_deref(), Some("http://127.0.0.1:8443"));
+        assert_eq!(proxy_url("socks=127.0.0.1:1080").as_deref(), Some("socks5h://127.0.0.1:1080"));
+        assert_eq!(proxy_url("socks5://127.0.0.1:1080").as_deref(), Some("socks5://127.0.0.1:1080"));
+        assert_eq!(proxy_url(" ").as_deref(), None);
+    }
 
     #[test]
     fn versions() {

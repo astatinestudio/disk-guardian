@@ -737,4 +737,7 @@ export default {
     'Other problems': 'مشکلات دیگر',
     'Cable, system log, temperature or file system. They do not lower the health score.': 'کابل، گزارش سیستم، دما یا فایل‌سیستم. این موارد امتیاز سلامت را کم نمی‌کنند.',
     'They do not lower the health score.': 'این موارد امتیاز سلامت را کم نمی‌کنند.',
+    // updates through a proxy
+    'Download from the website': 'دانلود از وب‌سایت',
+    'If you use a VPN, turn on its system proxy or TUN mode and try again, or download the new version from the website and install it over this one.': 'اگر از VPN استفاده می‌کنید، پراکسی سیستم یا حالت TUN آن را روشن کنید و دوباره امتحان کنید، یا نسخه‌ی جدید را از وب‌سایت دانلود کنید و روی همین نسخه نصب کنید.',
 };
