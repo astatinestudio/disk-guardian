@@ -143,6 +143,13 @@ export class DetailsDialog {
         }
         this._disk = disk;
         this._updateHeader(disk);
+        // no SMART tab for flash drives, memory cards and bridges without SMART passthrough
+        const smartTab = fmt.hasSmart(disk);
+        this._tabButtons.get('smart').visible = smartTab;
+        if (this._tab === 'smart' && !smartTab) {
+            this._tab = 'overview';
+            this._updateTabButtons();
+        }
 
         const sig = [this._tab, disk.smart_updated, disk.smart?.standby, disk.self_test?.running,
             disk.last_request?.at, (disk.usage?.days ?? []).length].join('|');

@@ -6,7 +6,8 @@ import {readFileSync, readdirSync, existsSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 
-import {parseSmart, evaluate, normalizeDisk} from '../../extension/lib/normalize.js';
+import {parseSmart, evaluate, normalizeDisk, speedClasses, fakeInfo} from '../../extension/lib/normalize.js';
+import {hasSmart} from '../../extension/lib/format.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixtures = path.join(here, 'fixtures');
@@ -55,6 +56,9 @@ test('sleeping disk that was never read', () => {
     assert.equal(d.bus, null);
     assert.equal(d.health.level, 'unknown');
     assert.equal(d.health.issues[0].code, 'not_read_standby');
+    assert.equal(hasSmart(d), true, 'a sleeping disk keeps its SMART tab');
+    assert.equal(hasSmart(normalizeDisk({name: '/dev/sdd', path: '/dev/sdd', dev_type: 'sat', smart: {}, smart_checked: true, temperature: {}, raw: null})), false,
+        'no SMART tab for a USB bridge without SMART passthrough');
 });
 
 test('failing HDD is critical', () => {
@@ -76,9 +80,10 @@ test('USB flash drive: no SMART, health from Windows checks + read test', () => 
     assert.equal(d.bus, 'usb');
     assert.deepEqual(d.drive_letters, ['E:']);
     assert.equal(d.smart.available, false);
+    assert.equal(hasSmart(d), false, 'no SMART tab for a flash drive');
     assert.equal(d.health.level, 'warning');
     assert.equal(d.health.score, 79);
-    assert.deepEqual(d.health.issues.map(i => i.code), ['disk_io_errors', 'readtest_none']);
+    assert.deepEqual(d.health.issues.map(i => i.code), ['disk_io_errors', 'flash_untested']);
 
     const tested = normalizeDisk({...base, windows: {...win, events: {}}, read_test: {running: false, errors: 3, finished: 2}});
     assert.equal(tested.health.level, 'critical');
@@ -88,6 +93,97 @@ test('USB flash drive: no SMART, health from Windows checks + read test', () => 
     assert.equal(clean.health.level, 'good');
     assert.equal(clean.health.score, 100);
     assert.equal(clean.health.issues.length, 0);
+});
+
+test('flash drive: fake capacity, write protection, slow areas, brand and SD card checks', () => {
+    const raw = JSON.parse(readFileSync(path.join(fixtures, 'usb_flash.json'), 'utf8'));
+    const win = {number: 2, size: 128e9, bus_type: 'USB', health: 'Healthy', events: {}, volumes: [], writable: true,
+        hw: {hwid: 'USB\\VID_0781&PID_5567&REV_0100'}};
+    const base = {name: '/dev/sdc', path: '/dev/sdc', dev_type: 'scsi', key: 'K', smart: {}, smart_updated: 1, temperature: {}, raw, windows: win};
+    const codes = d => d.health.issues.map(i => i.code);
+
+    const ok = normalizeDisk({...base, flash_tests: {quick: {running: false, verdict: 'ok', finished: 5}}});
+    assert.equal(ok.usb.vid, '0781');
+    assert.equal(ok.usb.vendor.name, 'SanDisk');
+    assert.equal(ok.health.score, 100);
+    assert.deepEqual(codes(ok), []);
+
+    // the quick check saw a wrap-around at 16 GiB
+    const fake = normalizeDisk({...base, flash_tests: {quick: {running: false, verdict: 'fake', wrap_at: 16 * 2 ** 30, finished: 5}}});
+    assert.equal(fake.health.level, 'critical');
+    assert.equal(fake.health.score, 0);
+    assert.deepEqual(fake.health.issues[0].params, {size: 16 * 2 ** 30});
+    // ... and a newer capacity test that passed clears it
+    const cleared = normalizeDisk({...base, flash_tests: {quick: {running: false, verdict: 'fake', wrap_at: 1, finished: 5},
+        capacity: {running: false, verdict: 'ok', finished: 9}}});
+    assert.equal(cleared.health.level, 'good');
+    // the capacity test found scattered data loss; a stopped test counts for nothing
+    const lossy = normalizeDisk({...base, flash_tests: {capacity: {running: false, verdict: 'errors', bad: 4096, finished: 9}}});
+    assert.deepEqual(codes(lossy), ['write_verify_errors']);
+    const stopped = normalizeDisk({...base, flash_tests: {capacity: {running: false, aborted: true, verdict: 'aborted'}}});
+    assert.deepEqual(codes(stopped), ['flash_untested']);
+
+    const locked = normalizeDisk({...base, windows: {...win, writable: false}, read_test: {running: false, errors: 0, slow: 40, chunks: 1000, finished: 2}});
+    assert.deepEqual(codes(locked), ['write_protected', 'readtest_slow']);
+    assert.equal(locked.health.score, 65);
+
+    // a "SanDisk" whose USB id is a cheap controller's / unregistered
+    const raw2 = {...raw, scsi_vendor: 'SanDisk', scsi_product: 'Ultra', model_name: 'SanDisk Ultra'};
+    const fakeBrand = normalizeDisk({...base, raw: raw2, windows: {...win, hw: {hwid: 'USB\\VID_1E3D&PID_2093'}}, read_test: {running: false, errors: 0, finished: 2}});
+    assert.deepEqual(codes(fakeBrand), ['brand_mismatch']);
+    const generic = normalizeDisk({...base, windows: {...win, hw: {hwid: 'USB\\VID_ABCD&PID_1234'}}, read_test: {running: false, errors: 0, finished: 2}});
+    assert.deepEqual(codes(generic), ['usb_fake_id']);
+
+    // trend: the last read test is half as fast as the best earlier one
+    const slower = normalizeDisk({...base, read_test: {running: false, errors: 0, finished: 2},
+        test_log: [{type: 'read', avg: 40}, {type: 'read', avg: 38}, {type: 'read', avg: 20}]});
+    assert.deepEqual(slower.health.issues.map(i => [i.code, i.params.pct]), [['flash_slower', 50]]);
+
+    // SD card in a built-in reader (Windows bus type SD) / Linux mmcblk
+    const sd = normalizeDisk({name: '/dev/sdd', path: '/dev/sdd', key: 'S', smart: {}, temperature: {},
+        windows: {number: 3, size: 64e9, bus_type: 'SD', events: {}, volumes: []}});
+    assert.equal(sd.kind, 'flash');
+    assert.equal(sd.is_card, true);
+    const mmc = normalizeDisk({name: 'mmcblk0', path: '/dev/mmcblk0', key: 'M', smart: {}, temperature: {},
+        block: {size: 32e9, ro: true, usb: null}});
+    assert.equal(mmc.kind, 'flash');
+    assert.equal(mmc.write_protected, true);
+});
+
+test('fake drive found by the write probe, and made safe by the repair', () => {
+    const GiB = 2 ** 30;
+    const quick = {running: false, verdict: 'fake', probe: 'done', real_bytes: 7 * GiB, finished: 5};
+    const win = vols => ({number: 2, size: 128e9, bus_type: 'USB', events: {}, volumes: vols});
+    const base = {name: '/dev/sdc', path: '/dev/sdc', key: 'K', smart: {}, temperature: {}, flash_tests: {quick}};
+    // as sold: one 128 GB volume, past the real 7 GiB
+    const sold = normalizeDisk({...base, windows: win([{letter: 'E:', size: 127e9, end: 128e9 - 2 ** 20}])});
+    assert.deepEqual(fakeInfo(sold), {real: 7 * GiB, limited: false});
+    assert.equal(sold.health.issues[0].code, 'fake_capacity');
+    assert.deepEqual(sold.health.issues[0].params, {size: 7 * GiB});
+    assert.equal(sold.health.score, 0);
+    // repaired: the volume ends inside the real storage
+    const fixed = normalizeDisk({...base, windows: win([{letter: 'E:', size: 7 * GiB - 2 ** 21, end: 7 * GiB - 2 ** 20}])});
+    assert.deepEqual(fakeInfo(fixed), {real: 7 * GiB, limited: true});
+    assert.equal(fixed.health.issues[0].code, 'fake_capacity_limited');
+    assert.equal(fixed.health.level, 'warning');
+    assert.equal(fixed.health.score, 70);
+    // Linux: the partition table says where the partitions end
+    const linux = normalizeDisk({...base, block: {size: 128e9},
+        partitions: {segments: [{kind: 'part', start: 2 ** 20, size: 6 * GiB}, {kind: 'free', start: 6 * GiB + 2 ** 20, size: 100e9}]}});
+    assert.equal(fakeInfo(linux).limited, true);
+    // nothing known about the partitions: not "limited"
+    assert.equal(fakeInfo(normalizeDisk({...base, windows: win([{letter: 'E:', size: 1}])})).limited, false);
+    // an honest drive
+    assert.equal(fakeInfo(normalizeDisk({...base, flash_tests: {quick: {running: false, verdict: 'ok', finished: 5}}})), null);
+});
+
+test('SD speed classes', () => {
+    // a card that writes 40 MB/s into its cache but 8 MB/s after it: the video classes need the sustained speed
+    assert.deepEqual(speedClasses({seq_write: 40}, 8), ['Class 6', 'V6']);
+    assert.deepEqual(speedClasses({seq_write: 8}), ['Class 6', 'V6']);
+    assert.deepEqual(speedClasses({seq_write: 35, iops_read: 2000, iops_write: 600}), ['Class 10', 'U3', 'V30', 'A1']);
+    assert.deepEqual(speedClasses({seq_write: 95, iops_read: 4500, iops_write: 2100}), ['Class 10', 'U3', 'V90', 'A2']);
+    assert.deepEqual(speedClasses({}), []);
 });
 
 test('SMART disk on Windows: the Windows log is listed apart and does not lower the score', () => {

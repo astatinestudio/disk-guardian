@@ -23,6 +23,7 @@ mod app;
 mod collector;
 #[cfg(windows)]
 mod explorer;
+mod flashtest;
 #[cfg(target_os = "linux")]
 mod linux;
 mod paths;

@@ -232,6 +232,7 @@ fn download(url: &str, dest: &Path, mut progress: impl FnMut(u64, Option<u64>)) 
 // ------------------------------------------------------------------ system proxy
 
 /// "host:port", "http=h:p;https=h:p;socks=h:p" or a URL -> a proxy URL for curl.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn proxy_url(spec: &str) -> Option<String> {
     let spec = spec.trim();
     if spec.is_empty() {

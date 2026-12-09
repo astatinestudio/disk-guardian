@@ -83,7 +83,18 @@ export function ago(ts) {
     return _('{n}h ago', {n: Math.round(s / 3600)});
 }
 
+/**
+ * Whether a SMART tab is worth showing: the disk has SMART data or is still reading it. Flash drives, memory cards
+ * and USB bridges without passthrough have none.
+ */
+export function hasSmart(disk) {
+    return disk.kind !== 'flash' && Boolean(disk.smart?.available || disk.smart?.pending || disk.smart?.standby
+        || disk.attributes?.length || disk.nvme || disk.scsi);
+}
+
 export function kindLabel(disk) {
+    if (disk.kind === 'flash' && disk.is_card)
+        return _('Memory card');
     return {nvme: _('NVMe'), ssd: _('SSD'), hdd: _('HDD'), sas: _('SAS'), virtual: _('Virtual'), flash: _('Flash drive')}[disk.kind] ?? _('Unknown');
 }
 
@@ -192,6 +203,17 @@ const ISSUE_TEXT = {
     fs_repair: 'The file system on {letter} needs repair (chkdsk)',
     readtest_errors: 'The read test found {count} unreadable areas — copy your data off this drive',
     readtest_none: 'SMART is not available on this drive. Run a read test (Self-tests tab) for a full check.',
+    flash_untested: 'Flash drives and memory cards have no SMART. Run the quick check and the capacity test (Tests tab) to check this drive.',
+    write_protected: 'The drive is write-protected. On an SD card check the lock switch; a flash drive that locks itself is at the end of its life — copy your data off it.',
+    fake_capacity: 'Fake capacity: only about {size} of real storage — data written past that is lost',
+    fake_capacity_limited: 'Fake capacity, made safe: the drive is partitioned to its real {size}, so nothing is lost',
+    fake_suspect: 'The end of the drive cannot be read, which is typical of fake capacity — run the capacity test',
+    quick_unreadable: '{count} of the sampled areas cannot be read — run the read test',
+    write_verify_errors: 'The capacity test found {size} of damaged data — this drive loses data',
+    readtest_slow: 'The read test found {count} slow areas — the flash memory is getting weak',
+    flash_slower: 'The drive is {pct}% slower than in earlier tests (another USB port or card reader can also be the reason)',
+    brand_mismatch: 'The USB id of this drive does not belong to {brand} — it may be a counterfeit',
+    usb_fake_id: 'The drive uses an unregistered USB id ({vid}), common on counterfeit drives',
     not_read_standby:'The disk was asleep, so its data has not been read yet. Press “Refresh now” to wake it once.',
 };
 
@@ -296,5 +318,9 @@ export function issueText(issue, unit = 'C') {
             p[k] = num(p[k]);
     if (typeof p.temp === 'number')
         p.temp = temp(p.temp, unit);
+    if (typeof p.size === 'number')
+        p.size = bytes(p.size);
+    if (typeof p.pct === 'number')
+        p.pct = num(p.pct);
     return _(tpl, p);
 }

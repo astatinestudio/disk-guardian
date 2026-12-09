@@ -5,6 +5,7 @@
 //   raw       smartctl -x JSON
 // Values a source did not report are left out: unknown is never shown as "not supported".
 import {_, fmt, getLanguage} from './common.js';
+import {usbSpeed} from './flash.js';
 
 const has = v => v !== undefined && v !== null && v !== '';
 const pick = (o, ...path) => path.reduce((x, k) => (x == null ? undefined : x[k]), o);
@@ -319,6 +320,22 @@ export function specSections(d, unit = 'C') {
             [_('Transport'), d.transport],
         ]},
     ];
+
+    const u = d.usb;
+    if (u || d.kind === 'flash') {
+        const vend = u?.vendor;
+        sections.push({id: 'usb', title: d.kind === 'flash' ? _('Flash drive') : _('USB device'), rows: [
+            [_('USB vendor ID (VID)'), u ? `${u.vid.toUpperCase()}${vend?.name ? ` — ${vend.name}` : vend?.generic ? ` — ${_('unregistered')}` : ''}` : null],
+            [_('USB product ID (PID)'), u?.pid ? u.pid.toUpperCase() : null],
+            [_('Maker of the USB chip'), vend?.chip ? vend.name : null],
+            [_('Manufacturer (USB)'), u?.manufacturer],
+            [_('Product (USB)'), u?.product],
+            [_('USB connection'), u?.speed ? usbSpeed(u.speed) : null],
+            [_('USB version'), u?.version],
+            [_('Memory card'), d.kind === 'flash' ? yesNo(d.is_card) : null],
+            [_('Write protected'), d.kind === 'flash' ? yesNo(d.write_protected) : null],
+        ]});
+    }
 
     if (c) {
         const sq = v => _('Max: {max}, min: {min}', {max: 2 ** (v >> 4), min: 2 ** (v & 15)});

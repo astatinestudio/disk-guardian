@@ -101,9 +101,9 @@ Read-only access to your disks, no accounts, no ads and no telemetry. The app it
 | NVMe SSD | ✓ | ✓ |
 | SAS / SCSI | ✓ | ✓ |
 | USB disk (via USB–SATA / NVMe bridge) | ✓¹ | ✓¹ |
-| USB flash drive | basic² | — |
+| USB flash drive / SD card | tests² | — |
 
-<sub>¹ When the USB adapter passes SMART data through; most do. ² USB sticks have no SMART data. Disk Guardian reports what the system knows about them.</sub>
+<sub>¹ When the USB adapter passes SMART data through; most do. ² Flash drives and memory cards have no SMART data. Disk Guardian checks them with its own tests: fake capacity, write and read-back, speed and SD speed class, read errors and slow areas (Windows and Linux).</sub>
 
 ## Download
 
@@ -250,6 +250,23 @@ The GNOME panel extension needs GNOME 45 or newer; other desktops use the tray i
 </details>
 
 ## Changelog
+
+### 1.6.0
+
+- **Flash drives and memory cards**: new tests for drives that have no SMART.
+  - *Quick check* (seconds): writes test blocks across the drive and reads them back, which finds fake capacity
+    even on an empty drive. What was there is saved first and put back.
+  - *Repair*: a fake drive is limited to its real size (one new volume), so it stops losing data.
+  - *Capacity test*: fills the free space, reads it back and finds fake capacity and flash that loses data.
+    Your files are not changed. It also shows the drive's fast cache and its write speed after the cache.
+  - *Speed test*: sequential and random 4 KB read and write, and the SD speed classes a card meets
+    (Class 10, U1/U3, V30, A1/A2), judged by the speed after the cache.
+- The read test draws a speed map of the whole drive and counts slow areas.
+- Warnings for a write-protected drive, a USB id that does not match the brand or is unregistered, and a drive that is
+  getting slower than in earlier tests.
+- Each drive keeps its test history, how much was written to it on this computer and how often it was plugged in.
+- SD cards in built-in card readers are recognized as memory cards. Drives without SMART no longer show a SMART tab.
+- Fixed: the disk errors of one flash drive could be shown on another that later got the same disk number.
 
 ### 1.5.4
 

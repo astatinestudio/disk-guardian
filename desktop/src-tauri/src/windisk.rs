@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
     FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -21,6 +21,8 @@ use windows_sys::Win32::System::IO::DeviceIoControl;
 const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
 const IOCTL_DISK_GET_DRIVE_GEOMETRY_EX: u32 = 0x0007_00A0;
 const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
+const IOCTL_DISK_IS_WRITABLE: u32 = 0x0007_0024;
+const ERROR_WRITE_PROTECT: u32 = 19;
 const STORAGE_DEVICE_PROPERTY: i32 = 0;
 const STORAGE_DEVICE_SEEK_PENALTY_PROPERTY: i32 = 7;
 const DRIVE_REMOVABLE: u32 = 2;
@@ -145,9 +147,16 @@ fn disk_info(n: u32) -> Option<Value> {
     let size = ioctl(&h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], &mut g)
         .and_then(|_| i64_at(&g, 24))
         .filter(|&s| s > 0);
+    // write protected: an SD card with its lock switch on, or a flash drive that locked
+    // itself at the end of its life (no media / other errors: unknown)
+    let writable = match ioctl(&h, IOCTL_DISK_IS_WRITABLE, &[], &mut []) {
+        Some(_) => Some(true),
+        None if unsafe { GetLastError() } == ERROR_WRITE_PROTECT => Some(false),
+        None => None,
+    };
     Some(json!({
         "number": n, "serial": serial, "model": model, "size": size, "bus_type": bus_name(bus),
-        "media": media, "removable": removable, "volumes": [], "source": "native",
+        "media": media, "removable": removable, "writable": writable, "volumes": [], "source": "native",
     }))
 }
 
@@ -171,8 +180,13 @@ fn volumes() -> Vec<(u32, Value)> {
         let Some(got) = ioctl(&h, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &[], &mut e) else { continue };
         drop(h);
         let count = u32_at(&e, 0).unwrap_or(0) as usize;
-        let disks: Vec<u32> = (0..count).filter_map(|k| (8 + k * 24 + 4 <= got).then(|| u32_at(&e, 8 + k * 24)).flatten()).collect();
-        if disks.is_empty() {
+        // DISK_EXTENT: DiskNumber @0, StartingOffset @8, ExtentLength @16
+        let extents: Vec<(u32, Option<u64>)> = (0..count).filter(|k| 8 + k * 24 + 24 <= got).filter_map(|k| {
+            let at = 8 + k * 24;
+            let end = i64_at(&e, at + 8).zip(i64_at(&e, at + 16)).map(|(s, l)| (s + l) as u64);
+            u32_at(&e, at).map(|n| (n, end))
+        }).collect();
+        if extents.is_empty() {
             continue;
         }
         let mut label = [0u16; 261];
@@ -191,8 +205,10 @@ fn volumes() -> Vec<(u32, Value)> {
             "free": if has_space { json!(free) } else { Value::Null },
             "health": Value::Null,
         });
-        for n in disks {
-            out.push((n, v.clone()));
+        for (n, end) in extents {
+            let mut v = v.clone();
+            v["end"] = json!(end); // where the volume ends on the disk (bytes)
+            out.push((n, v));
         }
     }
     out
@@ -386,4 +402,68 @@ pub fn io_counters(n: u32) -> Option<(u64, u64, u64, u64, u64, u64)> {
     let writes = u32_at(&out, 44)? as u64;
     let query = i64_at(&out, 56)? as u64;
     Some((read, written, reads, writes, query.saturating_sub(idle), query))
+}
+
+/// The device object of PhysicalDrive `n` now: the M of \Device\HarddiskN\DRM. Windows
+/// gives a drive a new M every time it is connected (the disk number N is reused), so
+/// the System log's disk errors can be told apart per connection.
+pub fn dr_number(n: u32) -> Option<u32> {
+    use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
+    let name = wide(&format!("PhysicalDrive{n}"));
+    let mut buf = [0u16; 512];
+    let got = unsafe { QueryDosDeviceW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if got == 0 {
+        return None;
+    }
+    let target = String::from_utf16_lossy(&buf[..buf[..got].iter().position(|&c| c == 0).unwrap_or(got)]);
+    target.rsplit_once("\\DR").and_then(|(_, m)| m.parse().ok())
+}
+
+// ------------------------------------------------------------------ volume lock (write probe, repair)
+
+const FSCTL_LOCK_VOLUME: u32 = 0x0009_0018;
+const FSCTL_DISMOUNT_VOLUME: u32 = 0x0009_0020;
+
+/// The volumes of one disk, locked and dismounted: while this lives Windows lets the
+/// raw disk be written where those volumes are (a mounted volume's sectors cannot be).
+/// Dropping it closes the handles; Windows mounts the volumes again on the next access.
+pub struct VolumeLock {
+    _handles: Vec<Handle>,
+}
+
+/// Lock and dismount every volume on disk `n` (with or without a drive letter).
+/// Err("busy") when a volume is in use (an open file, a window on it).
+pub fn lock_disk_volumes(n: u32) -> Result<VolumeLock, String> {
+    use windows_sys::Win32::Storage::FileSystem::{FindFirstVolumeW, FindNextVolumeW, FindVolumeClose};
+    let mut names = Vec::new();
+    let mut buf = [0u16; 260];
+    let find = unsafe { FindFirstVolumeW(buf.as_mut_ptr(), buf.len() as u32) };
+    if find == INVALID_HANDLE_VALUE || find.is_null() {
+        return Err("volumes cannot be listed".into());
+    }
+    loop {
+        let name = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())]);
+        // "\\?\Volume{guid}\": the trailing backslash would open the root folder, not the volume
+        names.push(name.trim_end_matches('\\').to_string());
+        if unsafe { FindNextVolumeW(find, buf.as_mut_ptr(), buf.len() as u32) } == 0 {
+            break;
+        }
+    }
+    unsafe { FindVolumeClose(find) };
+    let mut handles = Vec::new();
+    for name in names {
+        let Some(h) = open_rw(&name) else { continue };
+        let mut e = vec![0u8; 8 + 24 * 32];
+        let Some(got) = ioctl(&h, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &[], &mut e) else { continue };
+        let count = u32_at(&e, 0).unwrap_or(0) as usize;
+        if !(0..count).any(|k| 8 + k * 24 + 4 <= got && u32_at(&e, 8 + k * 24) == Some(n)) {
+            continue;
+        }
+        if ioctl(&h, FSCTL_LOCK_VOLUME, &[], &mut []).is_none() {
+            return Err("busy".into()); // the volumes locked so far are unlocked on return
+        }
+        let _ = ioctl(&h, FSCTL_DISMOUNT_VOLUME, &[], &mut []);
+        handles.push(h);
+    }
+    Ok(VolumeLock { _handles: handles })
 }

@@ -133,11 +133,42 @@ fn flag(v: &Value) -> bool {
 
 /// Summary of the disk node: what the UI needs when SMART did not answer.
 pub fn block_info(n: &Value) -> Value {
+    let name = n["kname"].as_str().or_else(|| n["name"].as_str()).unwrap_or("");
     json!({
         "model": text(&n["model"]), "serial": text(&n["serial"]), "vendor": text(&n["vendor"]),
         "size": num(&n["size"]), "rota": flag(&n["rota"]), "tran": text(&n["tran"]),
         "removable": flag(&n["rm"]) || flag(&n["hotplug"]),
+        // write protected (SD lock switch, or flash that locked itself at the end of its life)
+        "ro": sysfs_u64(&format!("/sys/block/{name}/ro")).map(|v| v == 1),
+        "usb": usb_info(name),
     })
+}
+
+/// The USB device a block device hangs off: vendor / product ids and names, link
+/// speed (Mbit/s) and USB version, from the first sysfs parent that has `idVendor`.
+pub fn usb_info(name: &str) -> Value {
+    let Ok(mut dir) = fs::canonicalize(format!("/sys/block/{name}/device")) else { return Value::Null };
+    for _ in 0..12 {
+        if dir.join("idVendor").is_file() {
+            let read = |f: &str| fs::read_to_string(dir.join(f)).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            return json!({
+                "vid": read("idVendor"), "pid": read("idProduct"), "manufacturer": read("manufacturer"),
+                "product": read("product"), "speed": read("speed").and_then(|s| s.parse::<f64>().ok()),
+                "version": read("version"),
+            });
+        }
+        if !dir.pop() || dir == Path::new("/sys") {
+            break;
+        }
+    }
+    Value::Null
+}
+
+/// Bytes read / written since the device appeared (`/sys/block/<name>/stat`, 512-byte sectors).
+pub fn io_bytes(name: &str) -> Option<(u64, u64)> {
+    let text = fs::read_to_string(format!("/sys/block/{name}/stat")).ok()?;
+    let f: Vec<u64> = text.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+    Some((*f.get(2)? * 512, *f.get(6)? * 512))
 }
 
 fn walk<'a>(n: &'a Value, out: &mut Vec<&'a Value>) {

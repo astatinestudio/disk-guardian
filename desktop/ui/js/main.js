@@ -8,6 +8,7 @@ import {getLanguageTag} from '../lib/i18n.js';
 import {ABOUT, ABOUT_DESCRIPTION, aboutDate} from '../lib/about.js';
 import {initUpdates, updatesPage, bindUpdatesPage, refresh as refreshUpdates} from './updates.js';
 import {startPerf, perfBody, perfId} from './perf.js';
+import {flashCards, flashTests, speedMap, confirmAsk} from './flash.js';
 import {EVENTS, ACTIONS, alertOn, emailReady, checkAlerts, initAlerts, testAlert, sendTestMail} from './alerts.js';
 
 const SEVERITY_ICON = {critical: 'error', warning: 'warning', info: 'info'};
@@ -276,8 +277,8 @@ function sideStats(x) {
 const DISK_TABS = [['disk', 'Overview', null], ['smart', 'SMART', 'lh-heart-symbolic'], ['perf', 'Performance', 'speed'], ['tests', 'Self-tests', 'play'], ['info', 'Information', 'info']];
 
 function diskTabs(d) {
-    return `<div class="tabs" role="tablist" aria-label="${esc(displayName(settings, d))}">${DISK_TABS.map(([v, label, ico]) => `
-      <button role="tab" class="tab ${view === v ? 'on' : ''}" aria-selected="${view === v}" data-tab="${v}">${icon(ico ?? kindIcon(d))}<span>${esc(_(label))}</span></button>`).join('')}</div>`;
+    return `<div class="tabs" role="tablist" aria-label="${esc(displayName(settings, d))}">${DISK_TABS.filter(([v]) => v !== 'smart' || fmt.hasSmart(d)).map(([v, label, ico]) => `
+      <button role="tab" class="tab ${view === v ? 'on' : ''}" aria-selected="${view === v}" data-tab="${v}">${icon(ico ?? kindIcon(d))}<span>${esc(v === 'tests' && d.kind === 'flash' ? _('Tests') : _(label))}</span></button>`).join('')}</div>`;
 }
 
 function diskHead(d) {
@@ -451,22 +452,9 @@ function livePanel(d) {
       </aside>`;
 }
 
-function flashCards(d) {
-    const ev = d.windows?.events ?? {};
-    const errs = (ev.bad_blocks || 0) + (ev.controller || 0) + (ev.paging || 0) + (ev.retried || 0);
-    const [rtText, rtSub, rtLevel] = readTestSummary(d);
-    const winHealth = {Healthy: _('Good'), Warning: _('Warning'), Unhealthy: _('Critical')}[d.windows?.health] ?? (d.windows?.health || '—');
-    const winLevel = {Healthy: 'good', Warning: 'warning', Unhealthy: 'critical'}[d.windows?.health] ?? null;
-    return `${stat(_('Read test'), rtText, rtSub, rtLevel)}
-      ${stat(_('Disk errors (30 days)'), fmt.num(errs), '', errs > 0 ? (ev.bad_blocks ? 'critical' : 'warning') : 'good')}
-      ${stat(_('Windows status'), winHealth, d.windows?.status ?? '', winLevel)}
-      ${stat(_('Average speed'), d.read_test?.avg_mbps ? _('{v} MB/s', {v: fmt.num(d.read_test.avg_mbps, 1)}) : '—',
-        d.read_test?.min_mbps ? `${_('Slowest')}: ${_('{v} MB/s', {v: fmt.num(d.read_test.min_mbps, 1)})}` : '')}`;
-}
-
 function diskView(d) {
     const cards = d.kind === 'flash'
-        ? `${healthCard(d)}${flashCards(d)}${volumesCard(d)}`
+        ? `${healthCard(d)}${flashCards(d, readTestSummary)}${volumesCard(d)}`
         : `${healthCard(d)}${lifeCard(d)}${powerCard(d)}${writesCard(d)}${dataCard(d)}${volumesCard(d)}`;
     return `${diskHead(d)}<div class="disk-body"><div class="bento">${cards}</div>${d.kind === 'flash' ? '' : livePanel(d)}</div>`;
 }
@@ -589,6 +577,7 @@ function readTestPanel(d) {
     if (!d.read_test_supported)
         return '';
     const rt = d.read_test;
+    const busy = Object.values(d.flash_tests ?? {}).some(x => x?.running);
     return `<section class="card">
         <header class="chart-head"><h3>${esc(_('Read test'))}</h3></header>
         <p class="muted">${esc(_('Reads the whole drive and finds unreadable areas. Read only: your files are not changed. Takes a few minutes per 10 GB.'))}</p>
@@ -597,18 +586,20 @@ function readTestPanel(d) {
           <span class="muted bidi-auto">${esc(fmt.bytes(rt.done))} / ${esc(fmt.bytes(rt.total))}${rt.avg_mbps ? ` · ${esc(_('{v} MB/s', {v: fmt.num(rt.avg_mbps, 1)}))}` : ''}</span></div>` : ''}
         <div class="btn-row">${rt?.running
             ? `<button class="btn btn-pill" data-req='${esc(JSON.stringify({action: 'readtest_abort', disk: d.key}))}'>${icon('stop')}${esc(_('Stop'))}</button>`
-            : `<button class="btn btn-primary btn-pill" data-req='${esc(JSON.stringify({action: 'readtest', disk: d.key}))}'>${esc(_('Start read test'))}<span class="btn-dot">${icon('play')}</span></button>`}</div>
+            : `<button class="btn btn-primary btn-pill" ${busy ? 'disabled' : ''} data-req='${esc(JSON.stringify({action: 'readtest', disk: d.key}))}'>${esc(_('Start read test'))}<span class="btn-dot">${icon('play')}</span></button>`}</div>
+        ${speedMap(rt)}
         ${rt && !rt.running ? `<div class="kv-grid">
             ${kv(_('Last run'), readTestSummary(d)[0], readTestSummary(d)[2])}
             ${kv(_('Average speed'), rt.avg_mbps ? _('{v} MB/s', {v: fmt.num(rt.avg_mbps, 1)}) : null)}
             ${kv(_('Slowest'), rt.min_mbps ? _('{v} MB/s', {v: fmt.num(rt.min_mbps, 1)}) : null)}
+            ${typeof rt.slow === 'number' ? kv(_('Slow areas'), fmt.num(rt.slow), rt.slow > 5 ? 'warning' : null) : ''}
             ${kv(_('Last update'), fmt.ago(rt.finished))}</div>` : ''}
       </section>`;
 }
 
 function testsView(d) {
     if (d.kind === 'flash')
-        return `${diskHead(d)}${readTestPanel(d) || `<section class="card"><p class="empty">${esc(_('No self-tests recorded'))}</p></section>`}`;
+        return `${diskHead(d)}${flashTests(d, readTestPanel)}`;
     const st = d.self_test ?? {};
     const canTest = d.smart?.available && !d.smart?.standby && !st.running;
     const lr = d.last_request;
@@ -714,6 +705,8 @@ function renderView() {
     const d = disks().find(x => x.key === selected);
     if (view !== 'dashboard' && !d)
         view = 'dashboard';
+    else if (view === 'smart' && !fmt.hasSmart(d))
+        view = 'disk';
     let html = view === 'dashboard' ? dashboardView()
         : view === 'smart' ? smartView(d)
             : view === 'perf' ? perfView(d)
@@ -1240,6 +1233,8 @@ function bind() {
             return testAll();
         const r = t.closest('[data-req]');
         if (r && !r.disabled) {
+            if (r.dataset.confirm && !await confirmAsk(r.dataset.confirm, r.dataset.confirmOk, Boolean(r.dataset.confirmDanger)))
+                return;
             const err = await sendRequest(JSON.parse(r.dataset.req));
             toast(err ?? _('Request sent'), err ? 'warn' : 'good');
         }

@@ -350,8 +350,8 @@ export function classify(d) {
         media = 'ssd';
     } else if (d.bus === 'virtio' || VIRTUAL_RE.test(`${d.vendor ?? ''} ${d.model ?? ''}`)) {
         kind = 'virtual';
-    } else if (d.bus === 'usb' && proto !== 'ATA' && !(rr > 0)) {
-        // USB stick / card reader: SCSI pass-through only, no real SMART
+    } else if ((d.bus === 'usb' && proto !== 'ATA' && !(rr > 0)) || d.bus === 'sd' || d.bus === 'mmc') {
+        // USB stick / card reader / SD card / eMMC: no real SMART
         kind = 'flash';
         media = 'ssd';
     } else if (d.bus === 'sas' || (proto === 'SCSI' && !['usb', 'virtio'].includes(d.bus))) {
@@ -525,14 +525,14 @@ export function evaluate(d) {
  */
 export function normalizeDisk(rd) {
     const name = String(rd.name ?? rd.path ?? '?').replace(/^\/dev\//, '');
-    const WIN_BUS = {USB: 'usb', NVMe: 'nvme', SATA: 'sata', SAS: 'sas', SCSI: 'scsi', RAID: 'raid'};
+    const WIN_BUS = {USB: 'usb', NVMe: 'nvme', SATA: 'sata', SAS: 'sas', SCSI: 'scsi', RAID: 'raid', SD: 'sd', MMC: 'mmc'};
     const blk = rd.block ?? {};
     // Windows: model / size / media from the storage driver, so a disk is shown with its
     // name before its first SMART read is done (SMART values win once they are there)
     const win = rd.windows ?? {};
     const tran = String(blk.tran ?? '').toLowerCase() || null;
     const bus = WIN_BUS[rd.windows?.bus_type] ?? (/^(usb|snt)/.test(rd.dev_type ?? '') ? 'usb' : null)
-        ?? tran ?? (/^x?vd/.test(name) ? 'virtio' : /^nvme/.test(name) ? 'nvme' : (rd.bus ?? null));
+        ?? tran ?? (/^x?vd/.test(name) ? 'virtio' : /^nvme/.test(name) ? 'nvme' : /^mmcblk/.test(name) ? 'mmc' : (rd.bus ?? null));
     let d = {
         name, path: rd.path ?? null, key: rd.key ?? name, bus, removable: Boolean(blk.removable) || bus === 'usb',
         smart: {available: false, enabled: false, passed: null, error: null, standby: false},
@@ -573,12 +573,19 @@ export function normalizeDisk(rd) {
         d.windows = rd.windows;
     }
     d.read_test = rd.read_test ?? null;
+    d.flash_tests = rd.flash_tests && typeof rd.flash_tests === 'object' ? rd.flash_tests : {};
+    d.test_log = Array.isArray(rd.test_log) ? rd.test_log : [];
+    d.test_volume = rd.test_volume ?? null;
+    d.flash_usage = rd.flash_usage ?? null;
+    d.write_protected = win.writable === false || blk.ro === true;
+    d.usb = usbInfo(rd);
     d.read_test_supported = Boolean(rd.read_test_supported ?? Number.isInteger(d.disk_number));
     d.raw = rd.raw && typeof rd.raw === 'object' ? rd.raw : null;
     d.identify = rd.identify ?? null;
     if (!rd.key)
         d.key = d.serial || name;
     if (d.kind === 'flash') {
+        d.is_card = d.bus === 'sd' || d.bus === 'mmc' || CARD_RE.test(`${d.model ?? ''} ${d.usb?.product ?? ''}`);
         // the SCSI "OK" of a USB stick says nothing about its flash memory
         d.smart = {...d.smart, available: false, passed: null};
         d.health = flashHealth(d);
@@ -660,12 +667,196 @@ export function withWindowsChecks(h, d) {
     return {score, level: lvl, issues};
 }
 
-/** Health of a flash drive (no SMART): Windows checks + read test only. */
+// ------------------------------------------------------------------ flash drives / memory cards
+
+/** Memory card (in a card reader) rather than a USB stick, from the device name. */
+const CARD_RE = /\b(SD|SDHC|SDXC|MMC|micro ?SD|card ?reader|CardReader|Multi-?Card|CF)\b|SD\/MMC|STORAGE DEVICE/i;
+
+/**
+ * Who the USB vendor id belongs to. On a USB stick it is usually the brand itself; makers of
+ * USB storage chips (controllers / card readers) show up on unbranded and re-branded drives.
+ * `generic`: no registered vendor — typical of counterfeit drives.
+ */
+export const USB_VENDORS = {
+    '0781': {name: 'SanDisk'}, '0951': {name: 'Kingston'}, '8564': {name: 'Transcend'}, '125f': {name: 'ADATA'},
+    '154b': {name: 'PNY'}, '0930': {name: 'Toshiba / Kioxia'}, '04e8': {name: 'Samsung'}, '1005': {name: 'Apacer'},
+    '054c': {name: 'Sony'}, '05dc': {name: 'Lexar'}, '1b1c': {name: 'Corsair'}, '18a5': {name: 'Verbatim'},
+    '03f0': {name: 'HP'}, '0718': {name: 'Imation'}, '0bc2': {name: 'Seagate'}, '1058': {name: 'Western Digital'},
+    '13fe': {name: 'Phison', chip: true}, '0d7d': {name: 'Phison', chip: true}, '090c': {name: 'Silicon Motion', chip: true},
+    '058f': {name: 'Alcor Micro', chip: true}, '1e3d': {name: 'Chipsbank', chip: true}, '048d': {name: 'ITE', chip: true},
+    '1f75': {name: 'Innostor', chip: true}, '0bda': {name: 'Realtek', chip: true}, '05e3': {name: 'Genesys Logic', chip: true},
+    '14cd': {name: 'Super Top', chip: true}, '152d': {name: 'JMicron', chip: true}, '174c': {name: 'ASMedia', chip: true},
+    '2109': {name: 'VIA Labs', chip: true}, '0ea0': {name: 'Ours Technology', chip: true},
+    'abcd': {name: null, generic: true}, '0000': {name: null, generic: true}, '1234': {name: null, generic: true},
+};
+
+/** Brands whose genuine drives always use one of these vendor ids. */
+const BRAND_VIDS = [
+    [/sandisk/i, 'SanDisk', ['0781']],
+    [/kingston/i, 'Kingston', ['0951', '13fe']],
+    [/samsung/i, 'Samsung', ['04e8', '090c']],
+    [/transcend/i, 'Transcend', ['8564']],
+    [/lexar/i, 'Lexar', ['05dc']],
+    [/toshiba|kioxia/i, 'Toshiba / Kioxia', ['0930']],
+    [/adata/i, 'ADATA', ['125f']],
+    [/\bpny\b/i, 'PNY', ['154b']],
+    [/corsair/i, 'Corsair', ['1b1c']],
+    [/sony/i, 'Sony', ['054c']],
+];
+
+/** USB ids of the drive: Linux sysfs (block.usb), Windows parent device id (USB\VID_xxxx&PID_yyyy). */
+function usbInfo(rd) {
+    const u = rd.block?.usb;
+    let vid = u?.vid ?? null, pid = u?.pid ?? null;
+    const m = /VID_([0-9A-F]{4})&PID_([0-9A-F]{4})/i.exec(rd.windows?.hw?.hwid ?? '');
+    if (!vid && m)
+        [vid, pid] = [m[1], m[2]];
+    if (!vid)
+        return null;
+    vid = vid.toLowerCase();
+    pid = pid?.toLowerCase() ?? null;
+    return {
+        vid, pid, vendor: USB_VENDORS[vid] ?? null, manufacturer: u?.manufacturer ?? null, product: u?.product ?? null,
+        speed: typeof u?.speed === 'number' ? u.speed : null, version: u?.version ?? null,
+    };
+}
+
+/** A brand name on the drive that its USB vendor id contradicts: [code, params] or null. */
+export function brandCheck(d) {
+    const vid = d.usb?.vid;
+    if (!vid)
+        return null;
+    if (USB_VENDORS[vid]?.generic)
+        return ['usb_fake_id', {vid: `${vid}:${d.usb.pid ?? '????'}`}];
+    if (d.is_card)
+        return null; // the name of a card reader is the reader's, not the card's
+    const text = `${d.model ?? ''} ${d.usb.manufacturer ?? ''} ${d.usb.product ?? ''}`;
+    const hit = BRAND_VIDS.find(([re]) => re.test(text));
+    return hit && !hit[2].includes(vid) ? ['brand_mismatch', {brand: hit[1]}] : null;
+}
+
+/** A finished test result (not running, stopped or failed), else null. */
+export function finished(t) {
+    return t && !t.running && !t.error && !t.aborted ? t : null;
+}
+
+/** How much slower the last test is than the best earlier one of the same kind (percent), or null. */
+export function flashTrend(log) {
+    let worst = null;
+    for (const [type, field] of [['read', 'avg'], ['speed', 'read'], ['speed', 'write']]) {
+        const vals = (log ?? []).filter(e => e.type === type && typeof e[field] === 'number' && e[field] > 0).map(e => e[field]);
+        if (vals.length < 2)
+            continue;
+        const best = Math.max(...vals.slice(0, -1));
+        const drop = Math.round((best - vals[vals.length - 1]) / best * 100);
+        if (worst === null || drop > worst)
+            worst = drop;
+    }
+    return worst;
+}
+
+/**
+ * SD speed classes the measured speeds meet (MB/s = 10^6 bytes/s). Sequential write for
+ * Class 2–10, UHS U1 / U3 and Video V6–V90; random 4 KiB IOPS (+10 MB/s) for A1 / A2.
+ */
+export function speedClasses(sp, steady = null) {
+    // the video / UHS classes promise a minimum speed: the speed after the drive's fast
+    // cache (capacity test) when it is known
+    const w = typeof steady === 'number' && typeof sp?.seq_write === 'number' ? Math.min(sp.seq_write, steady) : sp?.seq_write;
+    const out = [];
+    if (typeof w !== 'number')
+        return out;
+    const cls = [10, 6, 4, 2].find(c => w >= c);
+    if (cls)
+        out.push(`Class ${cls}`);
+    if (w >= 30)
+        out.push('U3');
+    else if (w >= 10)
+        out.push('U1');
+    const v = [90, 60, 30, 10, 6].find(c => w >= c);
+    if (v)
+        out.push(`V${v}`);
+    const [r, ww] = [sp.iops_read, sp.iops_write];
+    if (typeof r === 'number' && typeof ww === 'number' && w >= 10) {
+        if (r >= 4000 && ww >= 2000)
+            out.push('A2');
+        else if (r >= 1500 && ww >= 500)
+            out.push('A1');
+    }
+    return out;
+}
+
+/** Where the last partition / volume ends on the disk (bytes), or null when unknown. */
+export function partitionEnd(d) {
+    const ends = [];
+    for (const v of d.volumes ?? []) {
+        if (typeof v.end === 'number')
+            ends.push(v.end);
+    }
+    for (const s of d.partitions?.segments ?? []) {
+        if (s.kind === 'part' && typeof s.start === 'number' && typeof s.size === 'number')
+            ends.push(s.start + s.size);
+    }
+    return ends.length ? Math.max(...ends) : null;
+}
+
+/**
+ * Real storage of a fake drive and whether its partitions already fit inside it (after
+ * the repair, or partitioned like that by hand): {real, limited} or null when not fake.
+ */
+export function fakeInfo(d) {
+    const ft = d.flash_tests ?? {};
+    const q = finished(ft.quick), cap = finished(ft.capacity);
+    const capOk = cap?.verdict === 'ok' && (!q || (cap.finished ?? 0) >= (q.finished ?? 0));
+    let real = null;
+    if (cap?.verdict === 'fake')
+        real = cap.real_estimate;
+    else if (q?.verdict === 'fake' && !capOk)
+        real = q.real_bytes ?? q.wrap_at;
+    else
+        return null;
+    const end = partitionEnd(d);
+    return {real, limited: typeof real === 'number' && end !== null && end <= real};
+}
+
+/** Health of a flash drive / memory card (no SMART): Windows checks, write protection,
+ *  the quick check, capacity test and read test, the speed trend and the USB ids. */
 export function flashHealth(d) {
-    const {issues, ded} = windowsChecks(d, true);
-    const rt = d.read_test;
-    if (!rt || rt.aborted || rt.error || (rt.running && !(rt.errors > 0)))
-        issues.push({severity: 'info', code: 'readtest_none', params: {}});
+    const {issues, ded: base} = windowsChecks(d, true);
+    let ded = base;
+    const add = (severity, code, params = {}, cost = 0) => {
+        issues.push({severity, code, params});
+        ded += cost;
+    };
+    if (d.write_protected)
+        add('warning', 'write_protected', {}, 20);
+    const ft = d.flash_tests ?? {};
+    const q = finished(ft.quick), cap = finished(ft.capacity);
+    // a newer capacity test that passed overrules what the quick check suspected
+    const capOk = cap?.verdict === 'ok' && (!q || (cap.finished ?? 0) >= (q.finished ?? 0));
+    const fake = fakeInfo(d);
+    if (fake?.limited)
+        add('warning', 'fake_capacity_limited', {size: fake.real}, 30); // safe to use, but not what was sold
+    else if (fake)
+        add('critical', 'fake_capacity', {size: fake.real}, 100);
+    else if (cap?.verdict === 'errors')
+        add('critical', 'write_verify_errors', {size: cap.bad}, 60);
+    else if (q?.verdict === 'suspect' && !capOk)
+        add('warning', 'fake_suspect', {}, 20);
+    else if (q?.verdict === 'errors')
+        add('warning', 'quick_unreadable', {count: q.failed}, 20);
+    const rt = finished(d.read_test);
+    if (rt && rt.slow > Math.max(5, (rt.chunks ?? 0) * 0.01))
+        add('warning', 'readtest_slow', {count: rt.slow}, 15);
+    const drop = flashTrend(d.test_log);
+    if (drop !== null && drop >= 30)
+        add('info', 'flash_slower', {pct: drop});
+    const brand = brandCheck(d);
+    if (brand)
+        add('warning', brand[0], brand[1]);
+    const tested = rt || q || cap;
+    if (!tested)
+        issues.push({severity: 'info', code: 'flash_untested', params: {}});
     const [lvl, score] = level(issues, Math.max(0, 100 - ded));
     return {score, level: lvl, issues: issues.sort(bySeverity)};
 }
