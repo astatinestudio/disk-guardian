@@ -212,9 +212,10 @@ function panel(d, type, title, desc, body, opts = {}) {
         : `<button class="btn ${opts.danger ? 'btn-danger' : 'btn-primary'} btn-pill" ${busy || opts.disabled ? 'disabled' : ''} data-req='${req({action: 'flashtest', type, disk: d.key})}'
             ${opts.confirm ? `data-confirm="${esc(opts.confirm)}"` : ''} ${opts.confirmOk ? `data-confirm-ok="${esc(opts.confirmOk)}"` : ''} ${opts.danger ? 'data-confirm-danger="1"' : ''}>${esc(opts.start ?? _('Start'))}<span class="btn-dot">${icon(opts.startIcon ?? 'play')}</span></button>`;
     return `<section class="card ftest">
-        <header class="chart-head"><h3>${esc(title)}</h3>${t?.finished && !t.running ? `<small>${esc(fmt.ago(t.finished))}</small>` : ''}</header>
-        <p class="muted">${esc(desc)}</p>
-        ${opts.note ? `<p class="${opts.noteWarn ? 't-warn' : 'muted'} small">${esc(opts.note)}</p>` : ''}
+        <header class="ft-head"><span class="ft-icon">${icon(opts.icon ?? 'play')}</span>
+          <div><h3>${esc(title)}</h3>${t?.finished && !t.running ? `<small>${esc(fmt.ago(t.finished))}</small>` : ''}</div></header>
+        <p class="muted ft-desc">${esc(desc)}</p>
+        ${opts.note ? `<p class="fnote ${opts.noteWarn ? 'warn' : ''}">${icon(opts.noteWarn ? 'warning' : 'info')}<span>${esc(opts.note)}</span></p>` : ''}
         ${t?.error && !t.running ? `<p class="t-warn">${esc(errorText(t.error))}</p>` : ''}
         ${t?.aborted && !t.running ? `<p class="muted">${esc(_('Stopped'))}</p>` : ''}
         ${body(t)}
@@ -242,7 +243,7 @@ function quickPanel(d) {
             const note = probeNote(q);
             return `<div class="issue issue-${lvl(l === 'good' ? 'good' : l)}">${icon(l === 'good' ? 'ok' : l === 'critical' ? 'error' : 'warning')}<span>${esc(text)}</span></div>
               ${note ? `<p class="t-warn small">${esc(note)}</p>` : ''}`;
-        }, {disabled: !d.read_test_supported, start: _('Run quick check'),
+        }, {icon: 'shield', disabled: !d.read_test_supported, start: _('Run quick check'),
             confirm: d.write_protected ? null : _('For a few seconds the drive is taken offline and test blocks are written to it; what was there is saved first and put back. Close the files open on the drive. Start the check?')});
 }
 
@@ -265,7 +266,7 @@ function repairPanel(d) {
             if (f?.verdict === 'fixed')
                 return `<div class="issue issue-good">${icon('ok')}<span>${esc(_('Done: a {size} {fs} volume. Run the capacity test to confirm it keeps all data.', {size: fmt.bytes(f.size), fs: (f.fs ?? '').toUpperCase()}))}</span></div>`;
             return '';
-        }, {disabled: !canFix, danger: true, start: _('Repair'), startIcon: 'warning', confirmOk: _('Erase and repair'),
+        }, {icon: 'warning', disabled: !canFix, danger: true, start: _('Repair'), startIcon: 'warning', confirmOk: _('Erase and repair'),
             confirm: _('Everything on the drive is deleted. It gets one new {size} volume. Copy anything you need off it first. Continue?', {size})});
 }
 
@@ -303,7 +304,7 @@ function capacityPanel(d) {
                 ${kv(_('Duration'), took(c.seconds))}</div>
               ${c.wmap?.length ? `<p class="cap smap-title">${esc(_('Write speed along the test'))}</p>${speedMap({map: c.wmap, median_mbps: c.wmedian_mbps}, _('Write speed along the test'), c.wmap.length)}` : ''}
               ${c.cache_bytes && c.steady_mbps ? `<p class="muted small">${esc(_('The first {size} go to a fast cache; after that the drive writes at {v}. Filming and long copies get the slower speed.', {size: fmt.bytes(c.cache_bytes), v: mbs(c.steady_mbps)}))}</p>` : ''}`;
-        }, {disabled: !vol || d.write_protected, confirm, start: _('Start capacity test'), noteWarn: Boolean(writeNote(d)),
+        }, {icon: 'lh-write-symbolic', disabled: !vol || d.write_protected, confirm, start: _('Start capacity test'), noteWarn: Boolean(writeNote(d)),
             note: writeNote(d) ?? _('Uses {free} free on {v}', {free: fmt.bytes(vol.free), v: iso(vol.root)})});
 }
 
@@ -323,7 +324,7 @@ function speedPanel(d) {
                 ${kv(_('Random 4 KB write'), typeof s.iops_write === 'number' ? _('{n} IOPS', {n: fmt.num(s.iops_write)}) : null)}</div>
               ${cls.length ? `<div class="fclass"><span class="cap">${esc(_('SD speed classes met'))}</span><span class="badges">${cls.map(c => `<span class="badge badge-good" dir="ltr">${esc(c)}</span>`).join('')}</span></div>` : ''}
               <p class="muted small">${esc(_('Measured through this computer: a USB 2.0 port or a slow card reader limits the speed.'))}</p>`;
-        }, {disabled: !vol || d.write_protected, start: _('Run speed test'), note: writeNote(d), noteWarn: true});
+        }, {icon: 'speed', disabled: !vol || d.write_protected, start: _('Run speed test'), note: writeNote(d), noteWarn: true});
 }
 
 function historyPanel(d) {
@@ -345,18 +346,31 @@ export function flashTests(d, readTestPanel) {
 
 // ------------------------------------------------------------------ confirm dialog
 
-/** Ask before a request with data-confirm; resolves true to go ahead. */
+/** Ask before a request with data-confirm; resolves true to go ahead.
+ *  The closing question of `text` becomes the title, the sentences before it the explanation. */
 export function confirmAsk(text, ok = _('Start'), danger = false) {
     let dlg = document.getElementById('confirm-dlg');
     if (!dlg) {
         dlg = document.createElement('dialog');
         dlg.id = 'confirm-dlg';
         dlg.className = 'confirm-dlg';
+        // a click on the dimmed backdrop (outside the card) cancels
+        dlg.addEventListener('click', e => {
+            if (e.target === dlg)
+                dlg.close('no');
+        });
         document.body.append(dlg);
     }
-    dlg.innerHTML = `<form method="dialog"><p>${esc(text)}</p>
-      <div class="btn-row end"><button class="btn btn-pill" value="no">${esc(_('Cancel'))}</button>
-        <button class="btn ${danger ? 'btn-danger' : 'btn-primary'} btn-pill" value="yes">${esc(ok)}</button></div></form>`;
+    const m = String(text).trim().match(/^([\s\S]*?[.!؛;:])?\s*([^.!؛;:]*[?؟])$/);
+    const [title, body] = m ? [m[2].trim(), (m[1] ?? '').trim()] : ['', String(text)];
+    const tone = danger ? 'crit' : 'warn';
+    dlg.dataset.tone = tone;
+    dlg.innerHTML = `<form method="dialog" class="cd">
+        <div class="cd-top"><span class="cd-icon">${icon(danger ? 'error' : 'warning')}</span>
+          <div class="cd-text">${title ? `<h2>${esc(title)}</h2>` : ''}${body ? `<p>${esc(body)}</p>` : ''}</div></div>
+        <div class="cd-actions"><button class="btn btn-pill cd-cancel" value="no">${esc(_('Cancel'))}</button>
+          <button class="btn ${danger ? 'btn-danger' : 'btn-primary'} btn-pill cd-ok" value="yes" autofocus>${esc(ok)}<span class="btn-dot">${icon('play')}</span></button></div>
+      </form>`;
     return new Promise(resolve => {
         dlg.addEventListener('close', () => resolve(dlg.returnValue === 'yes'), {once: true});
         dlg.returnValue = '';

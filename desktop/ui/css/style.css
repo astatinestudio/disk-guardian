@@ -1290,3 +1290,46 @@ html.tb-light .tb:hover { background: rgba(0, 0, 0, 0.06); }
 .confirm-dlg p { margin: 0; line-height: 1.6; }
 .btn-row.end { justify-content: flex-end; }
 @media (max-width: 1100px) { .ftests { grid-template-columns: 1fr; } }
+
+/* confirmation before a test that writes to or takes over a drive: a small card, not a page */
+dialog.confirm-dlg {
+  inline-size: min(440px, calc(100vw - 32px)); block-size: fit-content; max-block-size: calc(100vh - 32px);
+  border-radius: 26px; background: var(--surface); overflow: auto;
+  --tone: var(--warn-fill); --tone-soft: var(--warn-soft);
+}
+dialog.confirm-dlg[data-tone="crit"] { --tone: var(--crit-fill); --tone-soft: var(--crit-soft); }
+.confirm-dlg .cd { display: flex; flex-direction: column; gap: 20px; padding: 22px; }
+.cd-top { display: flex; align-items: flex-start; gap: 14px; }
+.cd-icon { display: grid; place-items: center; flex: none; inline-size: 46px; block-size: 46px; border-radius: 15px; background: var(--tone-soft); color: var(--tone); }
+.cd-icon .ico { inline-size: 22px; block-size: 22px; }
+.cd-text { display: flex; flex-direction: column; gap: 6px; min-inline-size: 0; padding-block-start: 2px; }
+.cd-text h2 { margin: 0; font-size: 17px; font-weight: 700; line-height: 1.4; }
+.cd-text p { margin: 0; font-size: 13.5px; line-height: 1.75; color: var(--text-2); }
+.cd-actions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 8px; }
+.cd-actions .btn { justify-content: center; block-size: 46px; font-weight: 700; }
+.cd-actions .cd-ok { justify-content: space-between; padding-inline-start: 20px; }
+.cd-cancel { background: var(--surface-2); color: var(--text); }
+.confirm-dlg .btn:focus-visible { outline: 2px solid var(--tone); outline-offset: 2px; }
+
+/* a red (dangerous) button keeps its round icon in the same red, in every theme */
+.btn-danger .btn-dot, html[data-theme] .btn-danger .btn-dot { background: var(--ink); color: var(--crit-fill); }
+
+/* flash tests: one card per test, side by side while they fit, the start button at the bottom */
+.ftests { grid-template-columns: minmax(0, 1fr); margin-block-end: 0; }
+@container main (min-width: 860px) {
+  .ftests { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  /* with the repair card there are four: two rows of two, no card left alone */
+  .ftests:has(> :nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.ft-head { display: flex; align-items: center; gap: 12px; }
+.ft-head > div { display: flex; flex-direction: column; gap: 1px; min-inline-size: 0; }
+.ft-head h3 { font-size: 15px; font-weight: 700; }
+.ft-head small { font-size: 11.5px; color: var(--muted); }
+.ft-icon { display: grid; place-items: center; flex: none; inline-size: 40px; block-size: 40px; border-radius: 13px; background: var(--surface-2); color: var(--text); }
+.ft-icon .ico { inline-size: 19px; block-size: 19px; }
+.ftest .ft-desc { font-size: 13px; line-height: 1.75; }
+.fnote { display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 9px 11px; border-radius: 12px; background: var(--surface-2); color: var(--text-2); font-size: 12px; line-height: 1.6; }
+.fnote .ico { flex: none; inline-size: 15px; block-size: 15px; margin-block-start: 2px; color: var(--muted); }
+.fnote.warn { background: var(--warn-soft); color: var(--text); }
+.fnote.warn .ico { color: var(--warn-fill); }
+.ftest .btn-row { padding-block-start: 4px; }
